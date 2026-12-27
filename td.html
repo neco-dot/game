@@ -1,0 +1,1252 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111a17">
+  <title>塔防守卫</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; background: #101714; color: #eef4ed; }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: radial-gradient(ellipse at center, #1a2821, #0e1411 72%); }
+    body { display: grid; place-items: center; touch-action: none; user-select: none; }
+    canvas { display: block; width: min(100vw, 177.778vh); height: min(100vh, 56.25vw); background: #24482b; box-shadow: 0 18px 70px #0009; outline: none; cursor: pointer; touch-action: none; }
+    canvas.playing { cursor: none; }
+    #rotate-hint { display: none; position: fixed; inset: 0; z-index: 2; place-items: center; padding: 32px; background: #101714f5; color: #f5dc82; text-align: center; font-size: clamp(20px, 5vw, 30px); line-height: 1.6; }
+    #rotate-hint span { display: block; margin-top: 12px; color: #c2cec5; font-size: 15px; }
+    @media (orientation: portrait) and (max-width: 900px) { #rotate-hint { display: grid; } }
+  </style>
+</head>
+<body>
+<canvas id="game" width="1280" height="720" tabindex="0" aria-label="塔防守卫游戏"></canvas>
+<div id="rotate-hint">请横屏游玩<span>旋转设备以获得清晰地图和足够大的触控按钮</span></div>
+<script>
+(() => {
+  "use strict";
+
+  const W = 1280, H = 720, HUD = 205, CELL = 64;
+  const COLS = Math.floor(W / CELL), ROWS = Math.floor((H - HUD) / CELL);
+  const VERSION = "v1.4.0";
+  const ANNOUNCEMENT = "智能 AI 对抗 + 经济平衡 + 随机地图 + 金币塔。";
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+  const clock = { last: 0 };
+
+  // ---------- 随机地图 ----------
+  const FALLBACK_PATH = [[-1, 2], [3, 2], [3, 7], [8, 7], [8, 2], [13, 2], [13, 7], [17, 7], [17, 4], [20, 4]];
+  let PATH_CELLS = FALLBACK_PATH.map(p => p.slice());
+  let PATH = [];
+  let road = new Set();
+  let mapBackground = null;
+
+  function generatePath() {
+    const turnsN = 2 + Math.floor(Math.random() * 2);
+    const turns = [];
+    for (let i = 0; i < turnsN; i++) {
+      const lo = turns.length ? turns[turns.length - 1] + 2 : 2;
+      const hi = COLS - 2 - (turnsN - 1 - i) * 2;
+      if (lo > hi) break;
+      turns.push(lo + Math.floor(Math.random() * (hi - lo + 1)));
+    }
+    if (turns.length < 2) return FALLBACK_PATH.map(p => p.slice());
+    const rows = [1 + Math.floor(Math.random() * (ROWS - 2))];
+    for (let i = 0; i < turns.length; i++) {
+      const prev = rows[rows.length - 1];
+      let cands = [];
+      for (let r = 1; r < ROWS - 1; r++) if (Math.abs(r - prev) >= 2) cands.push(r);
+      if (!cands.length) {
+        cands = [];
+        for (let r = 1; r < ROWS - 1; r++) if (r !== prev) cands.push(r);
+        if (!cands.length) cands = [1];
+      }
+      rows.push(cands[Math.floor(Math.random() * cands.length)]);
+    }
+    const path = [[-1, rows[0]]];
+    for (let i = 0; i < turns.length; i++) {
+      path.push([turns[i], rows[i]]);
+      path.push([turns[i], rows[i + 1]]);
+    }
+    path.push([COLS, rows[rows.length - 1]]);
+    return path;
+  }
+
+  function buildRoad(path) {
+    const r = new Set();
+    for (let i = 0; i < path.length - 1; i++) {
+      const [x1, y1] = path[i], [x2, y2] = path[i + 1];
+      if (x1 === x2) {
+        for (let y = Math.min(y1, y2); y <= Math.max(y1, y2); y++) r.add(`${x1},${y}`);
+      } else {
+        for (let x = Math.min(x1, x2); x <= Math.max(x1, x2); x++) r.add(`${x},${y1}`);
+      }
+    }
+    return r;
+  }
+
+  function rebuildMapBackground() {
+    mapBackground = document.createElement("canvas");
+    mapBackground.width = W;
+    mapBackground.height = H - HUD;
+    const mctx = mapBackground.getContext("2d");
+    mctx.fillStyle = "#24482b";
+    mctx.fillRect(0, 0, W, H - HUD);
+    for (const entry of road) {
+      const [c, r] = entry.split(",").map(Number);
+      if (c < 0 || c >= COLS || r < 0 || r >= ROWS) continue;
+      mctx.fillStyle = "#6e6e78";
+      mctx.fillRect(c * CELL, r * CELL, CELL, CELL);
+      mctx.strokeStyle = "#585862";
+      mctx.lineWidth = 1;
+      mctx.strokeRect(c * CELL + 0.5, r * CELL + 0.5, CELL - 1, CELL - 1);
+    }
+    mctx.strokeStyle = "#305832";
+    mctx.lineWidth = 1;
+    for (let x = 0; x <= W; x += CELL) {
+      mctx.beginPath(); mctx.moveTo(x + 0.5, 0); mctx.lineTo(x + 0.5, H - HUD); mctx.stroke();
+    }
+    for (let y = 0; y <= H - HUD; y += CELL) {
+      mctx.beginPath(); mctx.moveTo(0, y + 0.5); mctx.lineTo(W, y + 0.5); mctx.stroke();
+    }
+  }
+
+  function rebuildMap() {
+    PATH_CELLS = generatePath();
+    PATH = PATH_CELLS.map(([x, y]) => [(x + 0.5) * CELL, (y + 0.5) * CELL]);
+    road = buildRoad(PATH_CELLS);
+    rebuildMapBackground();
+  }
+  rebuildMap();
+
+  const keyOf = (c, r) => `${c},${r}`;
+
+  // ---------- 配置（经济平衡已调整） ----------
+  const ENEMIES = {
+    normal: { hp: 30, speed: 55, reward: 12, radius: 14, color: "#dc3c3c" },
+    fast:   { hp: 20, speed: 110, reward: 14, radius: 11, color: "#ffb43c" },
+    tank:   { hp: 120, speed: 35, reward: 28, radius: 18, color: "#6464dc" },
+    boss:   { hp: 600, speed: 25, reward: 150, radius: 26, color: "#c828c8" },
+    swarm:  { hp: 12, speed: 145, reward: 8, radius: 9, color: "#ebe664" },
+    armor:  { hp: 100, speed: 30, reward: 36, radius: 17, color: "#8296aa" },
+    healer: { hp: 85, speed: 32, reward: 32, radius: 16, color: "#50dc82" }
+  };
+  const TOWERS = {
+    base:   { cost: 50, range: 140, damage: 22, interval: 0.62, color: "#4682dc", name: "基础" },
+    sniper: { cost: 100, range: 310, damage: 50, interval: 1.30, color: "#64dc64", name: "狙击", targetPriority: "healer", bonus: { healer: 1.8, armor: 1.45 } },
+    splash: { cost: 90, range: 135, damage: 16, interval: 0.85, color: "#ff8c28", name: "溅射", special: "splash", splash: 75, bonus: { swarm: 1.15 } },
+    slow:   { cost: 70, range: 160, damage: 8, interval: 0.65, color: "#78c8ff", name: "减速", special: "slow", slowFactor: 0.45, slowDuration: 1.6 },
+    rapid:  { cost: 90, range: 135, damage: 8, interval: 0.18, color: "#f064aa", name: "速射", bonus: { swarm: 1.8, fast: 1.25, armor: 0.65 } },
+    cannon: { cost: 130, range: 180, damage: 45, interval: 1.45, color: "#be6e41", name: "重炮", special: "splash", splash: 90, bonus: { armor: 1.4, boss: 1.2 } },
+    gold:   { cost: 100, range: 0, damage: 0, interval: 3.5, color: "#f5c518", name: "金币", isGold: true, income: 12 }
+  };
+  const TOWER_ORDER = ["base", "sniper", "splash", "slow", "rapid", "cannon", "gold"];
+  const SPAWN_ORDER = ["normal", "fast", "tank", "swarm"];
+  const SPAWN_COST = { normal: 30, fast: 50, tank: 100, swarm: 40 };
+  const SPAWN_NAME = { normal: "普通", fast: "快速", tank: "重型", swarm: "蜂群" };
+  const DIFFICULTIES = [
+    { name: "简单", hp: 0.8, speed: 0.9, reward: 1.2, lives: 25, gold: 360, spawn: 0.85, ai: 2.5 },
+    { name: "普通", hp: 1, speed: 1, reward: 1, lives: 20, gold: 320, spawn: 1, ai: 1.8 },
+    { name: "困难", hp: 1.5, speed: 1.15, reward: 0.85, lives: 15, gold: 300, spawn: 1.15, ai: 1.2 }
+  ];
+  const MAX_WAVES = 12;
+  const PRIO_HEALER = 1000000;
+  const WAVE_BONUS = 30;
+
+  const AI_CONFIG = [
+    { interval: 2.2, spawnCd: 4.0, allowGold: false, maxGold: 0, upgradeChance: 0.10, saveChance: 0.0, batchMax: 1 },
+    { interval: 1.5, spawnCd: 2.5, allowGold: true,  maxGold: 1, upgradeChance: 0.35, saveChance: 0.3, batchMax: 2 },
+    { interval: 1.0, spawnCd: 1.6, allowGold: true,  maxGold: 2, upgradeChance: 0.50, saveChance: 0.5, batchMax: 3 }
+  ];
+
+  // ---------- 按钮 ----------
+  const buttons = {
+    difficulty: DIFFICULTIES.map((_, i) => ({ x: W / 2 - 285 + i * 190, y: 310, w: 170, h: 52 })),
+    mode: {
+      standard: { x: W / 2 - 285, y: 400, w: 180, h: 52 },
+      endless: { x: W / 2 - 90, y: 400, w: 180, h: 52 },
+      versus: { x: W / 2 + 105, y: 400, w: 180, h: 52 }
+    },
+    start: { x: W / 2 - 140, y: 500, w: 280, h: 64 },
+    restart: { x: W / 2 - 220, y: H / 2 + 75, w: 200, h: 48 },
+    menu: { x: W / 2 + 20, y: H / 2 + 75, w: 200, h: 48 },
+    pauseMenu: { x: W / 2 - 100, y: H / 2 + 72, w: 200, h: 48 },
+    upgrade: { x: 1050, y: H - HUD, w: 218, h: 100 },
+    pause: { x: 1096, y: H - 100, w: 172, h: 100 },
+    build: TOWER_ORDER.map((_, i) => ({ x: 12 + i * 148, y: H - 100, w: 140, h: 100 })),
+    spawn: SPAWN_ORDER.map((_, i) => ({ x: 16 + i * 180, y: H - HUD + 30, w: 172, h: 60 }))
+  };
+
+  // ---------- 状态 ----------
+  const state = {
+    scene: "menu",
+    difficulty: 1,
+    mode: "standard",
+    paused: false,
+    wave: 0,
+    gold: 320,
+    lives: 20,
+    aiGold: 0,
+    aiLives: 0,
+    aiTimer: 0,
+    aiSpawnCd: 0,
+    aiRecentSpawns: [],
+    enemies: [],
+    queue: [],
+    towers: [],
+    bullets: [],
+    waveActive: false,
+    spawnTimer: 0,
+    nextWave: 3,
+    selectedTower: null,
+    buildType: "base",
+    cursor: { c: 2, r: 1 },
+    over: false,
+    won: false,
+    lastHitSound: -1000
+  };
+
+  // ---------- 音效 ----------
+  let audio = null;
+  function startAudio() {
+    if (!audio) {
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      if (AudioContext) audio = new AudioContext();
+    }
+    if (audio && audio.state === "suspended") audio.resume();
+  }
+  function tone(freq, duration, type = "sine") {
+    if (!audio) return;
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    const now = audio.currentTime;
+    osc.type = type;
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+    osc.connect(gain);
+    gain.connect(audio.destination);
+    osc.start(now);
+    osc.stop(now + duration);
+  }
+  function hitSound() {
+    const now = performance.now();
+    if (now - state.lastHitSound > 60) {
+      tone(400, 0.06);
+      state.lastHitSound = now;
+    }
+  }
+
+  // ---------- 游戏流程 ----------
+  function resetGame() {
+    const d = DIFFICULTIES[state.difficulty];
+    rebuildMap();
+    state.wave = 0;
+    state.gold = d.gold;
+    state.lives = d.lives;
+    state.aiGold = d.gold;
+    state.aiLives = d.lives;
+    state.aiTimer = 1.5;
+    state.aiSpawnCd = 0;
+    state.aiRecentSpawns = [];
+    state.enemies = [];
+    state.queue = [];
+    state.towers = [];
+    state.bullets = [];
+    state.waveActive = false;
+    state.spawnTimer = 0;
+    state.nextWave = 3;
+    state.selectedTower = null;
+    state.buildType = "base";
+    state.cursor = { c: 2, r: 1 };
+    state.over = false;
+    state.won = false;
+    state.paused = false;
+  }
+
+  function startGame() {
+    resetGame();
+    state.scene = "game";
+    canvas.classList.add("playing");
+    canvas.focus({ preventScroll: true });
+    startAudio();
+  }
+
+  function returnToMenu() {
+    state.scene = "menu";
+    state.paused = false;
+    canvas.classList.remove("playing");
+  }
+
+  function startWave() {
+    state.wave++;
+    state.waveActive = true;
+    state.queue = [];
+    const count = Math.min(4 + state.wave * 2, 40);
+    for (let i = 0; i < count; i++) {
+      const r = Math.random();
+      let type = "normal";
+      if (state.wave >= 5 && r < 0.08) type = "boss";
+      else if (state.wave >= 7 && r < 0.16) type = "healer";
+      else if (state.wave >= 5 && r < 0.28) type = "armor";
+      else if (state.wave >= 4 && r < 0.42) type = "swarm";
+      else if (state.wave >= 3 && r < 0.58) type = "tank";
+      else if (state.wave >= 2 && r < 0.72) type = "fast";
+      state.queue.push(type);
+    }
+    for (let i = state.queue.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [state.queue[i], state.queue[j]] = [state.queue[j], state.queue[i]];
+    }
+    state.spawnTimer = 0.5 / DIFFICULTIES[state.difficulty].spawn;
+  }
+
+  function createEnemy(type, faction = "enemy", direction = 1) {
+    const def = ENEMIES[type];
+    const diff = DIFFICULTIES[state.difficulty];
+    const scale = state.mode === "versus" ? 1 : Math.min(1 + (state.wave - 1) * 0.15, 4);
+    const maxHp = Math.max(1, Math.floor(def.hp * scale * diff.hp));
+    const startIdx = direction === 1 ? 0 : PATH.length - 1;
+    const nextSeg = direction === 1 ? 1 : PATH.length - 2;
+    return {
+      type, faction, direction,
+      x: PATH[startIdx][0], y: PATH[startIdx][1],
+      segment: nextSeg, progress: 0,
+      hp: maxHp, maxHp,
+      speed: def.speed * diff.speed,
+      reward: Math.max(1, Math.floor(def.reward * (state.mode === "versus" ? 1 : (1 + (state.wave - 1) * 0.1)) * diff.reward)),
+      radius: def.radius, color: def.color,
+      armor: type === "armor" ? 0.35 : 0,
+      slowTime: 0, slowFactor: 0.5,
+      healTimer: Math.random() * 0.6 + 0.2, healFlash: 0,
+      alive: true, reachedEnd: false, killedBy: null
+    };
+  }
+
+  function damage(enemy, amount, sourceType, sourceFaction) {
+    const multiplier = TOWERS[sourceType]?.bonus?.[enemy.type] ?? 1;
+    enemy.hp -= amount * multiplier * (1 - enemy.armor);
+    if (enemy.hp <= 0) {
+      enemy.alive = false;
+      enemy.killedBy = sourceFaction;
+    }
+  }
+
+  function findTarget(tower) {
+    if (tower.isGold) return null;
+    let best = null;
+    let bestProgress = -1;
+    const range2 = tower.range * tower.range;
+    const vs = state.mode === "versus";
+    for (const enemy of state.enemies) {
+      if (!enemy.alive) continue;
+      if (vs) {
+        if (tower.faction === "player" && enemy.faction !== "enemy") continue;
+        if (tower.faction === "ai" && enemy.faction !== "player") continue;
+      }
+      const dx = enemy.x - tower.x, dy = enemy.y - tower.y;
+      if (dx * dx + dy * dy > range2) continue;
+      const priority = tower.targetPriority === "healer" && enemy.type === "healer" ? PRIO_HEALER : 0;
+      const score = priority + enemy.progress;
+      if (score > bestProgress) {
+        best = enemy;
+        bestProgress = score;
+      }
+    }
+    return best;
+  }
+
+  function updateEnemy(enemy, dt) {
+    if (enemy.healFlash > 0) enemy.healFlash = Math.max(0, enemy.healFlash - dt);
+    if (enemy.direction === 1 && enemy.segment >= PATH.length) { enemy.reachedEnd = true; return; }
+    if (enemy.direction === -1 && enemy.segment < 0) { enemy.reachedEnd = true; return; }
+    let remaining = enemy.speed * (enemy.slowTime > 0 ? enemy.slowFactor : 1) * dt;
+    enemy.slowTime = Math.max(0, enemy.slowTime - dt);
+    while (remaining > 0) {
+      if (enemy.direction === 1 && enemy.segment >= PATH.length) break;
+      if (enemy.direction === -1 && enemy.segment < 0) break;
+      const [tx, ty] = PATH[enemy.segment];
+      const dx = tx - enemy.x, dy = ty - enemy.y;
+      const distance = Math.hypot(dx, dy);
+      if (distance <= remaining) {
+        enemy.x = tx; enemy.y = ty;
+        enemy.progress += distance;
+        remaining -= distance;
+        enemy.segment += enemy.direction;
+      } else {
+        enemy.x += dx / distance * remaining;
+        enemy.y += dy / distance * remaining;
+        enemy.progress += remaining;
+        remaining = 0;
+      }
+    }
+    if (enemy.direction === 1 && enemy.segment >= PATH.length) enemy.reachedEnd = true;
+    if (enemy.direction === -1 && enemy.segment < 0) enemy.reachedEnd = true;
+  }
+
+  function healEnemies(dt) {
+    for (const healer of state.enemies) {
+      if (!healer.alive || healer.type !== "healer") continue;
+      healer.healTimer -= dt;
+      if (healer.healTimer > 0) continue;
+      for (const other of state.enemies) {
+        if (other === healer || !other.alive) continue;
+        if (state.mode === "versus" && other.faction !== healer.faction) continue;
+        const dx = other.x - healer.x, dy = other.y - healer.y;
+        if (dx * dx + dy * dy > 10000) continue;
+        const amount = Math.max(4, Math.floor(other.maxHp * 0.06));
+        if (other.hp < other.maxHp) {
+          other.hp = Math.min(other.maxHp, other.hp + amount);
+          healer.healFlash = 0.3;
+        }
+      }
+      healer.healTimer = 1.2;
+    }
+  }
+
+  function impact(bullet) {
+    if (bullet.special === "splash") {
+      const radius2 = bullet.splash * bullet.splash;
+      for (const enemy of state.enemies) {
+        const dx = enemy.x - bullet.target.x, dy = enemy.y - bullet.target.y;
+        if (enemy.alive && dx * dx + dy * dy <= radius2) damage(enemy, bullet.damage, bullet.towerType, bullet.faction);
+      }
+    } else {
+      if (bullet.target.alive) {
+        damage(bullet.target, bullet.damage, bullet.towerType, bullet.faction);
+        if (bullet.special === "slow") {
+          bullet.target.slowTime = bullet.slowDuration;
+          bullet.target.slowFactor = bullet.slowFactor;
+        }
+      }
+    }
+    hitSound();
+  }
+
+  // ---------- 智能 AI 对抗 ----------
+  function addTower(c, r, typ, faction) {
+    const def = TOWERS[typ];
+    state.towers.push({
+      c, r, type: typ, faction,
+      x: (c + 0.5) * CELL, y: (r + 0.5) * CELL,
+      range: def.range, damage: def.damage, interval: def.interval,
+      cooldown: 0, angle: 0, level: 1, special: def.special || null,
+      splash: def.splash || 60,
+      targetPriority: def.targetPriority || null,
+      slowFactor: def.slowFactor || 0.5,
+      slowDuration: def.slowDuration || 1.5,
+      isGold: !!def.isGold,
+      income: def.income || 0,
+      goldTimer: def.isGold ? def.interval : 0
+    });
+  }
+
+  function roadCoverage(c, r, rg) {
+    if (rg <= 0) return 0;
+    const cx = (c + 0.5) * CELL, cy = (r + 0.5) * CELL;
+    const r2 = rg * rg;
+    let cnt = 0;
+    for (const entry of road) {
+      const [rc, rr] = entry.split(",").map(Number);
+      const rx = (rc + 0.5) * CELL, ry = (rr + 0.5) * CELL;
+      const dx = rx - cx, dy = ry - cy;
+      if (dx * dx + dy * dy <= r2) cnt++;
+    }
+    return cnt;
+  }
+
+  function aiChoosePosition(typ) {
+    const rg = TOWERS[typ].range;
+    const cands = [];
+    for (let c = Math.floor(COLS / 2); c < COLS; c++) {
+      for (let r = 0; r < ROWS; r++) {
+        if (road.has(`${c},${r}`)) continue;
+        if (state.towers.some(t => t.c === c && t.r === r)) continue;
+        const cov = roadCoverage(c, r, rg > 0 ? rg : 140);
+        if (rg === 0) cands.push([cov, c, r]);
+        else if (cov > 0) cands.push([cov, c, r]);
+      }
+    }
+    if (!cands.length) return null;
+    if (rg === 0) {
+      cands.sort((a, b) => a[0] - b[0]);
+      const k = Math.max(1, Math.floor(cands.length / 3));
+      const pick = cands[Math.floor(Math.random() * k)];
+      return [pick[1], pick[2]];
+    }
+    cands.sort((a, b) => b[0] - a[0]);
+    const k = Math.max(1, Math.floor(cands.length * 0.3));
+    const pick = cands[Math.floor(Math.random() * k)];
+    return [pick[1], pick[2]];
+  }
+
+  function aiChooseTowerType() {
+    const playerEnemies = state.enemies.filter(e => e.alive && e.faction === "player");
+    if (!playerEnemies.length) return "base";
+    const counts = {};
+    for (const e of playerEnemies) counts[e.type] = (counts[e.type] || 0) + 1;
+    const total = playerEnemies.length;
+    const scores = {};
+    for (const typ of TOWER_ORDER) {
+      const cfg = TOWERS[typ];
+      if (cfg.isGold) continue;
+      const cost = cfg.cost;
+      if (state.aiGold < cost) continue;
+      let gain = 0;
+      for (const etyp in counts) {
+        gain += (cfg.bonus?.[etyp] ?? 1) * counts[etyp];
+      }
+      gain /= total;
+      scores[typ] = gain * Math.max(cfg.damage, 1) / cost;
+    }
+    const keys = Object.keys(scores);
+    if (!keys.length) return "base";
+    return keys.reduce((a, b) => scores[a] > scores[b] ? a : b);
+  }
+
+  function aiChooseSpawnType() {
+    const playerTowers = state.towers.filter(t => t.faction === "player" && !t.isGold);
+    let best = null;
+    let bestScore = -1;
+    for (const typ of SPAWN_ORDER) {
+      const cost = SPAWN_COST[typ];
+      if (state.aiGold < cost) continue;
+      const def = ENEMIES[typ];
+      let avgMult = 1;
+      if (playerTowers.length) {
+        let sum = 0;
+        for (const t of playerTowers) {
+          sum += TOWERS[t.type].bonus?.[typ] ?? 1;
+        }
+        avgMult = sum / playerTowers.length;
+      }
+      let threat = (def.hp / Math.max(avgMult, 0.1)) * (def.speed / 55) / cost;
+      if (state.aiRecentSpawns.includes(typ)) threat *= 0.7;
+      if (threat > bestScore) {
+        bestScore = threat;
+        best = typ;
+      }
+    }
+    return best;
+  }
+
+  function aiPlaceTower(typ) {
+    if (!typ) typ = aiChooseTowerType();
+    const cost = TOWERS[typ].cost;
+    if (state.aiGold < cost) return false;
+    const pos = aiChoosePosition(typ);
+    if (!pos) return false;
+    addTower(pos[0], pos[1], typ, "ai");
+    state.aiGold -= cost;
+    return true;
+  }
+
+  function aiSpawnEnemy(typ) {
+    if (!typ) typ = aiChooseSpawnType();
+    if (!typ) return false;
+    const cost = SPAWN_COST[typ];
+    if (state.aiGold < cost) return false;
+    state.aiGold -= cost;
+    state.enemies.push(createEnemy(typ, "enemy", -1));
+    state.aiSpawnCd = AI_CONFIG[state.difficulty].spawnCd;
+    state.aiRecentSpawns.push(typ);
+    if (state.aiRecentSpawns.length > 3) state.aiRecentSpawns.shift();
+    return true;
+  }
+
+  function aiTryUpgrade() {
+    let best = null;
+    let bestScore = -1;
+    for (const t of state.towers) {
+      if (t.faction !== "ai") continue;
+      const cst = 50 * t.level;
+      if (state.aiGold < cst) continue;
+      if (t.isGold && t.level >= 3) continue;
+      const cov = t.range > 0 ? roadCoverage(t.c, t.r, t.range) : 100;
+      const score = cov / (t.level + 0.5);
+      if (score > bestScore) {
+        bestScore = score;
+        best = t;
+      }
+    }
+    if (!best) return false;
+    const cst = 50 * best.level;
+    state.aiGold -= cst;
+    applyTowerUpgrade(best);
+    return true;
+  }
+
+  function aiUpdate(dt) {
+    if (state.over || state.won || state.mode !== "versus") return;
+    state.aiSpawnCd = Math.max(0, state.aiSpawnCd - dt);
+    state.aiTimer -= dt;
+    if (state.aiTimer > 0) return;
+    const cfg = AI_CONFIG[state.difficulty];
+    state.aiTimer = cfg.interval * (0.85 + Math.random() * 0.3);
+
+    const aiTowers = state.towers.filter(t => t.faction === "ai");
+    const nGold = aiTowers.filter(t => t.isGold).length;
+    const nAttack = aiTowers.length - nGold;
+    const playerEnemies = state.enemies.filter(e => e.alive && e.faction === "player");
+
+    // 1. 紧急防守
+    if (playerEnemies.length >= 2 && nAttack < 6) {
+      const typ = aiChooseTowerType();
+      if (state.aiGold >= TOWERS[typ].cost) {
+        if (aiPlaceTower(typ)) return;
+      }
+    }
+
+    // 2. 金币塔
+    if (cfg.allowGold && nGold < cfg.maxGold && nAttack >= 2 && state.aiGold >= 150) {
+      if (aiPlaceTower("gold")) return;
+    }
+
+    // 3. 升级
+    if (aiTowers.length && Math.random() < cfg.upgradeChance) {
+      if (aiTryUpgrade()) return;
+    }
+
+    // 4. 常规放塔
+    if (nAttack < 8 && state.aiGold >= 50) {
+      const typ = aiChooseTowerType();
+      const cost = TOWERS[typ].cost;
+      if (state.aiGold >= cost) {
+        const expensive = TOWER_ORDER.filter(t =>
+          !TOWERS[t].isGold && TOWERS[t].cost > state.aiGold
+        );
+        if (expensive.length && Math.random() < cfg.saveChance && nAttack >= 3) {
+          // 攒钱买贵塔
+        } else {
+          if (aiPlaceTower(typ)) return;
+        }
+      }
+    }
+
+    // 5. 派怪
+    if (state.aiSpawnCd <= 0 && state.aiGold >= 30) {
+      let nBatch = 1;
+      if (state.aiLives < state.lives && state.aiGold > 150) {
+        nBatch = Math.min(cfg.batchMax, 2);
+      } else if (state.aiGold > 300) {
+        nBatch = cfg.batchMax;
+      }
+      for (let i = 0; i < nBatch; i++) {
+        const typ = aiChooseSpawnType();
+        if (!typ) break;
+        if (!aiSpawnEnemy(typ)) break;
+      }
+    }
+  }
+
+  function playerSpawnEnemy(typ) {
+    const cost = SPAWN_COST[typ];
+    if (state.gold < cost) return;
+    state.gold -= cost;
+    state.enemies.push(createEnemy(typ, "player", 1));
+    tone(500, 0.08);
+  }
+
+  // ---------- 主更新 ----------
+  function update(dt) {
+    if (state.over || state.won || state.paused) return;
+
+    if (state.mode !== "versus") {
+      if (!state.waveActive && (state.mode === "endless" || state.wave < MAX_WAVES)) {
+        state.nextWave -= dt;
+        if (state.nextWave <= 0) startWave();
+      }
+      if (state.waveActive && state.queue.length) {
+        state.spawnTimer -= dt;
+        if (state.spawnTimer <= 0) {
+          state.enemies.push(createEnemy(state.queue.shift()));
+          state.spawnTimer = 0.55 / DIFFICULTIES[state.difficulty].spawn;
+        }
+      }
+    } else {
+      aiUpdate(dt);
+    }
+
+    // 敌人推进
+    for (const enemy of state.enemies) {
+      if (!enemy.alive) continue;
+      updateEnemy(enemy, dt);
+      if (enemy.reachedEnd) {
+        enemy.alive = false;
+        if (state.mode === "versus") {
+          if (enemy.faction === "enemy") state.lives--;
+          else state.aiLives--;
+        } else {
+          state.lives--;
+        }
+        tone(200, 0.18, "square");
+        if (state.lives <= 0) {
+          state.over = true;
+          tone(180, 0.5, "square");
+        } else if (state.mode === "versus" && state.aiLives <= 0) {
+          state.won = true;
+          tone(700, 0.35);
+        }
+      }
+    }
+
+    healEnemies(dt);
+
+    // 死亡处理
+    const dead = state.enemies.filter(e => !e.alive);
+    if (dead.length) {
+      for (const enemy of dead) {
+        if (enemy.reachedEnd) continue;
+        if (state.mode === "versus") {
+          if (enemy.killedBy === "player") state.gold += enemy.reward;
+          else if (enemy.killedBy === "ai") state.aiGold += enemy.reward;
+        } else {
+          state.gold += enemy.reward;
+        }
+      }
+      if (dead.some(e => !e.reachedEnd)) tone(1300, 0.07);
+      state.enemies = state.enemies.filter(e => e.alive);
+    }
+
+    // 塔更新：金币塔产钱，攻击塔开火
+    for (const tower of state.towers) {
+      if (tower.isGold) {
+        tower.goldTimer -= dt;
+        if (tower.goldTimer <= 0) {
+          const gold = tower.income * tower.level;
+          if (tower.faction === "ai") state.aiGold += gold;
+          else state.gold += gold;
+          tower.goldTimer = tower.interval;
+          if (tower.faction === "player") tone(1200, 0.04);
+        }
+        continue;
+      }
+      tower.cooldown -= dt;
+      const target = findTarget(tower);
+      if (!target) continue;
+      tower.angle = Math.atan2(target.y - tower.y, target.x - tower.x);
+      if (tower.cooldown <= 0) {
+        state.bullets.push({
+          x: tower.x, y: tower.y, target,
+          damage: tower.damage, special: tower.special,
+          towerType: tower.type, splash: tower.splash,
+          slowFactor: tower.slowFactor, slowDuration: tower.slowDuration,
+          faction: tower.faction,
+          alive: true
+        });
+        tower.cooldown = tower.interval;
+        tone(900, 0.04);
+      }
+    }
+
+    // 子弹推进
+    for (const bullet of state.bullets) {
+      if (!bullet.alive) continue;
+      if (!bullet.target.alive) { bullet.alive = false; continue; }
+      const dx = bullet.target.x - bullet.x, dy = bullet.target.y - bullet.y;
+      const distance = Math.hypot(dx, dy);
+      const step = 520 * dt;
+      if (distance <= step || distance < 1e-6) {
+        impact(bullet);
+        bullet.alive = false;
+      } else {
+        bullet.x += dx / distance * step;
+        bullet.y += dy / distance * step;
+      }
+    }
+    state.bullets = state.bullets.filter(b => b.alive);
+
+    // 波次结束 + 每波奖励
+    if (state.mode !== "versus" && state.waveActive && !state.queue.length && !state.enemies.length) {
+      state.waveActive = false;
+      state.gold += WAVE_BONUS;
+      tone(1300, 0.08);
+      if (state.mode === "standard" && state.wave >= MAX_WAVES) {
+        state.won = true;
+        tone(700, 0.35);
+      } else {
+        state.nextWave = 4;
+      }
+    }
+  }
+
+  // ---------- 输入辅助 ----------
+  function inside(point, rect) {
+    return point.x >= rect.x && point.y >= rect.y
+      && point.x <= rect.x + rect.w && point.y <= rect.y + rect.h;
+  }
+  function mousePoint(event) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (event.clientX - rect.left) * W / rect.width,
+      y: (event.clientY - rect.top) * H / rect.height
+    };
+  }
+  function cellAt(x, y) {
+    return { c: Math.floor(x / CELL), r: Math.floor(y / CELL) };
+  }
+  function placeOrSelect(c, r) {
+    if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return;
+    if (road.has(keyOf(c, r))) {
+      state.selectedTower = null;
+      return;
+    }
+    const existing = state.towers.find(tower => tower.c === c && tower.r === r);
+    if (existing) {
+      if (state.mode === "versus" && existing.faction === "ai") {
+        state.selectedTower = null;
+        return;
+      }
+      state.selectedTower = existing;
+      return;
+    }
+    if (state.mode === "versus" && c >= Math.floor(COLS / 2)) {
+      state.selectedTower = null;
+      return;
+    }
+    const def = TOWERS[state.buildType];
+    if (state.gold < def.cost) {
+      state.selectedTower = null;
+      return;
+    }
+    addTower(c, r, state.buildType, "player");
+    state.gold -= def.cost;
+    state.selectedTower = null;
+    tone(500, 0.08);
+  }
+
+  function applyTowerUpgrade(tower) {
+    tower.level++;
+    if (tower.type === "gold") {
+      tower.income += 10;
+      tower.interval = Math.max(2.5, tower.interval - 0.3);
+    } else if (tower.type === "rapid") {
+      tower.damage += 2;
+      tower.interval = Math.max(0.1, tower.interval - 0.01);
+    } else if (tower.type === "cannon") {
+      tower.damage += 12;
+      tower.range += 10;
+      tower.interval = Math.max(1.0, tower.interval - 0.05);
+      tower.splash += 8;
+    } else if (tower.type === "sniper") {
+      tower.damage += 18;
+      tower.range += 25;
+    } else if (tower.type === "splash") {
+      tower.damage += 5;
+      tower.range += 10;
+      tower.interval = Math.max(0.55, tower.interval - 0.03);
+      tower.splash += 8;
+    } else if (tower.type === "slow") {
+      tower.damage += 3;
+      tower.range += 10;
+      tower.slowFactor = Math.max(0.3, tower.slowFactor - 0.03);
+    } else {
+      tower.damage += 8;
+      tower.range += 12;
+      tower.interval = Math.max(0.3, tower.interval - 0.05);
+    }
+  }
+
+  function upgradeSelected() {
+    const tower = state.selectedTower;
+    if (!tower) return;
+    if (state.mode === "versus" && tower.faction === "ai") return;
+    const cost = 50 * tower.level;
+    if (state.gold < cost) return;
+    state.gold -= cost;
+    applyTowerUpgrade(tower);
+    tone(600, 0.15);
+  }
+
+  // ---------- 绘制工具 ----------
+  function roundedRect(x, y, w, h, radius, fill, stroke = null, lineWidth = 1) {
+    const r = Math.min(radius, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
+  }
+  function text(value, x, y, size = 20, color = "#f4f4f4", align = "left", weight = 500) {
+    ctx.font = `${weight} ${size}px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif`;
+    ctx.fillStyle = color;
+    ctx.textAlign = align;
+    ctx.textBaseline = "middle";
+    ctx.fillText(value, x, y);
+  }
+  function button(rect, label, fill, active = false, size = 17) {
+    roundedRect(rect.x, rect.y, rect.w, rect.h, 8, fill, active ? "#f5dc82" : "#ffffff20", active ? 2 : 1);
+    text(label, rect.x + rect.w / 2, rect.y + rect.h / 2, size, "#fff", "center", 650);
+  }
+
+  // ---------- 菜单绘制 ----------
+  function drawMenu() {
+    const gradient = ctx.createLinearGradient(0, 0, W, H);
+    gradient.addColorStop(0, "#17251e");
+    gradient.addColorStop(1, "#10171b");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = "#253b31";
+    ctx.beginPath(); ctx.arc(W / 2, 145, 190, 0, Math.PI * 2); ctx.fill();
+    text("塔防守卫", W / 2, 138, 58, "#f5dc82", "center", 750);
+    roundedRect(W - 194, 22, 160, 36, 8, "#26362f", "#ffffff30");
+    text(VERSION, W - 114, 40, 15, "#d4dfd6", "center", 650);
+    text("随机地图 · 标准 12 波 / 无尽 / 对抗 AI", W / 2, 216, 19, "#d0d9d2", "center");
+    text("选择难度", W / 2, 285, 17, "#9faea3", "center");
+    DIFFICULTIES.forEach((diff, i) => {
+      button(buttons.difficulty[i], diff.name, i === state.difficulty ? "#416e91" : "#303b49", i === state.difficulty, 18);
+    });
+    text("选择模式", W / 2, 375, 17, "#9faea3", "center");
+    button(buttons.mode.standard, "标准 · 12 波", state.mode === "standard" ? "#416e91" : "#303b49", state.mode === "standard");
+    button(buttons.mode.endless, "无尽模式", state.mode === "endless" ? "#416e91" : "#303b49", state.mode === "endless");
+    button(buttons.mode.versus, "对抗 AI", state.mode === "versus" ? "#8a3a3a" : "#303b49", state.mode === "versus");
+    text("狙击克治疗/装甲 · 速射克蜂群 · 溅射/重炮打密集 · 减速克快怪 · 金币塔自动产金", W / 2, 478, 14, "#b8c5bb", "center");
+    button(buttons.start, "开始游戏", "#438f62", false, 23);
+    text("鼠标移动/方向键移动光标 · 点击或 Enter 建造/选中 · U 升级 · P 暂停", W / 2, 600, 15, "#b0babb", "center");
+    text("1–6 切炮塔 · G 金币塔 · 7–0 派怪(对抗) · N 下一波 · X 取消 · M 返回", W / 2, 630, 15, "#8f9b9e", "center");
+    roundedRect(170, 656, 940, 44, 8, "#1a2822", "#ffffff20");
+    text(`公告  ${ANNOUNCEMENT}`, W / 2, 678, 14, "#d7e2d9", "center");
+  }
+
+  // ---------- 游戏绘制 ----------
+  function drawTower(tower) {
+    const def = TOWERS[tower.type];
+    const x = tower.x, y = tower.y;
+    ctx.fillStyle = def.color;
+    ctx.beginPath(); ctx.arc(x, y, 22, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = tower.faction === "ai" ? "#ff5050" : (tower.isGold ? "#b8890f" : "#233e78");
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    if (tower.isGold) {
+      text("$", x, y - 3, 24, "#5c4200", "center", 800);
+      text(`Lv${tower.level}`, x, y + 15, 10, "#5c4200", "center", 700);
+    } else {
+      ctx.strokeStyle = "#d5efff";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + Math.cos(tower.angle) * 27, y + Math.sin(tower.angle) * 27);
+      ctx.stroke();
+      text(String(tower.level), x, y, 13, "#fff", "center", 700);
+    }
+
+    if (tower === state.selectedTower) {
+      ctx.strokeStyle = "#ffff78";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 25, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  function drawEnemy(enemy) {
+    const x = enemy.x, y = enemy.y;
+    ctx.fillStyle = enemy.color;
+    ctx.beginPath(); ctx.arc(x, y, enemy.radius, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = "#171b1d";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    if (enemy.type === "healer") {
+      ctx.strokeStyle = "#eaffef";
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(x - 5, y); ctx.lineTo(x + 5, y); ctx.moveTo(x, y - 5); ctx.lineTo(x, y + 5); ctx.stroke();
+    } else if (enemy.type === "armor") {
+      ctx.strokeStyle = "#e4e9ef";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, enemy.radius - 4, 0, Math.PI * 2); ctx.stroke();
+    } else if (enemy.type === "boss") {
+      ctx.fillStyle = "#fff";
+      ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill();
+    }
+    const hpRatio = Math.max(0, enemy.hp / enemy.maxHp);
+    ctx.fillStyle = "#3c0000";
+    ctx.fillRect(x - enemy.radius, y - enemy.radius - 8, enemy.radius * 2, 5);
+    ctx.fillStyle = (state.mode === "versus" && enemy.faction === "player") ? "#50a0f0" : "#50f050";
+    ctx.fillRect(x - enemy.radius, y - enemy.radius - 8, enemy.radius * 2 * hpRatio, 5);
+    if (enemy.slowTime > 0) {
+      ctx.strokeStyle = "#78c8ff";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, enemy.radius + 4, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (enemy.healFlash > 0) {
+      ctx.strokeStyle = "#50dc82";
+      ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 100, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  function drawCursor() {
+    if (state.over || state.won || state.paused) return;
+    const { c, r } = state.cursor;
+    const rect = { x: c * CELL, y: r * CELL, w: CELL, h: CELL };
+    const existing = state.towers.find(tower => tower.c === c && tower.r === r);
+    if (existing) {
+      if (state.mode === "versus" && existing.faction === "ai") {
+        ctx.strokeStyle = "#ff5050";
+      } else {
+        ctx.strokeStyle = existing === state.selectedTower ? "#ffff64" : "#fff";
+      }
+      ctx.lineWidth = 4;
+      ctx.strokeRect(rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4);
+      return;
+    }
+    const invalid = road.has(keyOf(c, r)) || (state.mode === "versus" && c >= Math.floor(COLS / 2));
+    const color = invalid ? "#ff5050" : (state.gold >= TOWERS[state.buildType].cost ? "#00ff78" : "#ff5050");
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4);
+    if (!invalid && TOWERS[state.buildType].range > 0) {
+      ctx.strokeStyle = `${color}80`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(rect.x + CELL / 2, rect.y + CELL / 2, TOWERS[state.buildType].range, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  function drawHud() {
+    ctx.fillStyle = "#1e1e2a";
+    ctx.fillRect(0, H - HUD, W, HUD);
+    ctx.strokeStyle = "#505064";
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, H - HUD); ctx.lineTo(W, H - HUD); ctx.stroke();
+    const y = H - HUD + 20;
+
+    if (state.mode === "versus") {
+      text(`金币: ${state.gold}`, 20, y, 19, "#ffdc50");
+      text(`生命: ${state.lives}`, 180, y, 19, "#ff7878");
+      text(`AI金币: ${state.aiGold}`, 320, y, 19, "#ffb450");
+      text(`AI生命: ${state.aiLives}`, 500, y, 19, "#ff6464");
+      text(`${DIFFICULTIES[state.difficulty].name} · 对抗`, 680, y + 1, 14, "#d0d0d0");
+      text(`剩余敌人: ${state.enemies.length + state.queue.length}`, 880, y + 1, 14, "#c8c8c8");
+      SPAWN_ORDER.forEach((type, i) => {
+        const rect = buttons.spawn[i];
+        const cost = SPAWN_COST[type];
+        button(rect, `${SPAWN_NAME[type]} ${cost}`, state.gold >= cost ? "#5a5a8c" : "#3c3c50", false, 16);
+      });
+    } else {
+      const waveText = state.mode === "endless" ? `${state.wave}/∞` : `${state.wave}/${MAX_WAVES}`;
+      text(`金币: ${state.gold}`, 20, y, 19, "#ffdc50");
+      text(`生命: ${state.lives}`, 200, y, 19, "#ff7878");
+      text(`波次: ${waveText}`, 380, y, 19, "#b4c8ff");
+      text(`${DIFFICULTIES[state.difficulty].name} · ${state.mode === "endless" ? "无尽" : "标准"}`, 580, y + 1, 14, "#d0d0d0");
+      if (!state.waveActive && !state.over && !state.won && (state.mode === "endless" || state.wave < MAX_WAVES)) {
+        text(`下一波 ${Math.max(0, state.nextWave).toFixed(1)} 秒 (N)`, 580, y + 24, 13, "#c8c8c8");
+      }
+      text(`剩余敌人: ${state.enemies.length + state.queue.length}`, 760, y + 1, 14, "#c8c8c8");
+    }
+
+    TOWER_ORDER.forEach((type, i) => {
+      const rect = buttons.build[i];
+      const def = TOWERS[type];
+      button(rect, `${def.name} ${def.cost}`, type === state.buildType ? def.color : "#3c3c50", type === state.buildType, 15);
+    });
+    button(buttons.pause, state.paused ? "继续" : "暂停", state.paused ? "#548d63" : "#48515a", false, 18);
+
+    if (state.selectedTower) {
+      const tower = state.selectedTower;
+      const infoX = state.mode === "versus" ? 760 : 580;
+      if (tower.isGold) {
+        text(`Lv${tower.level} 产能:${tower.income * tower.level}/${tower.interval.toFixed(2)}s`,
+          infoX, y + 54, 14, "#ffe680");
+      } else {
+        text(`Lv${tower.level} 射程:${Math.round(tower.range)} 伤害:${tower.damage} 间隔:${tower.interval.toFixed(2)}s`,
+          infoX, y + 54, 14, "#c8ffc8");
+      }
+      const cost = 50 * tower.level;
+      button(buttons.upgrade, `升级 (${cost})`, state.gold >= cost ? "#50c864" : "#787878", false, 18);
+    }
+  }
+
+  function drawVersusDivider() {
+    const midX = Math.floor(COLS / 2) * CELL;
+    const mapH = H - HUD;
+    ctx.fillStyle = "rgba(80, 200, 255, 0.08)";
+    ctx.fillRect(0, 0, midX, mapH);
+    ctx.fillStyle = "rgba(255, 80, 80, 0.08)";
+    ctx.fillRect(midX, 0, W - midX, mapH);
+
+    ctx.save();
+    ctx.strokeStyle = "#ffe066";
+    ctx.lineWidth = 3;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.moveTo(midX + 0.5, 0);
+    ctx.lineTo(midX + 0.5, mapH);
+    ctx.stroke();
+    ctx.restore();
+
+    roundedRect(midX / 2 - 60, 8, 120, 26, 6, "#17251ecc");
+    text("你的领地", midX / 2, 21, 14, "#96dcff", "center", 650);
+    roundedRect((midX + W) / 2 - 60, 8, 120, 26, 6, "#241b1bcc");
+    text("AI 领地", (midX + W) / 2, 21, 14, "#ffaaaa", "center", 650);
+  }
+
+  function drawGame() {
+    ctx.drawImage(mapBackground, 0, 0);
+    if (state.mode === "versus") drawVersusDivider();
+    if (state.selectedTower && state.selectedTower.range > 0) {
+      ctx.strokeStyle = "#ffff78";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(state.selectedTower.x, state.selectedTower.y, state.selectedTower.range, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    for (const tower of state.towers) drawTower(tower);
+    for (const enemy of state.enemies) drawEnemy(enemy);
+    for (const bullet of state.bullets) {
+      ctx.fillStyle = bullet.special === "splash" ? "#ff8c28" : bullet.special === "slow" ? "#78c8ff" : "#ffff78";
+      ctx.beginPath(); ctx.arc(bullet.x, bullet.y, 5, 0, Math.PI * 2); ctx.fill();
+    }
+    drawCursor();
+    drawHud();
+
+    if (state.over || state.won || state.paused) {
+      ctx.fillStyle = "#0009";
+      ctx.fillRect(0, 0, W, H);
+      if (state.paused) {
+        text("已暂停", W / 2, H / 2 - 35, 54, "#ffffb4", "center", 750);
+        text("按 P 或触摸“暂停”继续", W / 2, H / 2 + 18, 18, "#ddd", "center");
+        button(buttons.pauseMenu, "返回开始菜单", "#416e91", false, 16);
+      } else {
+        text(state.over ? "游戏结束" : "胜利！", W / 2, H / 2 - 55, 54,
+          state.over ? "#ff5050" : "#64ff78", "center", 750);
+        text("按 R 重新开始，按 M 返回菜单", W / 2, H / 2 + 10, 20, "#fff", "center");
+        button(buttons.restart, "再来一局", "#438f62", false, 16);
+        button(buttons.menu, "返回开始菜单", "#416e91", false, 16);
+      }
+    }
+  }
+
+  function draw() {
+    if (state.scene === "menu") drawMenu();
+    else drawGame();
+  }
+
+  // ---------- 点击处理 ----------
+  function handleMenuClick(point) {
+    for (let i = 0; i < buttons.difficulty.length; i++) {
+      if (inside(point, buttons.difficulty[i])) { state.difficulty = i; return; }
+    }
+    if (inside(point, buttons.mode.standard)) { state.mode = "standard"; return; }
+    if (inside(point, buttons.mode.endless)) { state.mode = "endless"; return; }
+    if (inside(point, buttons.mode.versus)) { state.mode = "versus"; return; }
+    if (inside(point, buttons.start)) startGame();
+  }
+
+  function handleGameClick(point, buttonNumber) {
+    if (buttonNumber === 0 && !state.over && !state.won && inside(point, buttons.pause)) {
+      state.paused = !state.paused;
+      return;
+    }
+    if (buttonNumber === 0 && state.paused && inside(point, buttons.pauseMenu)) {
+      returnToMenu();
+      return;
+    }
+    if (state.paused) return;
+    if ((state.over || state.won) && buttonNumber === 0 && inside(point, buttons.restart)) {
+      startGame();
+      return;
+    }
+    if ((state.over || state.won) && buttonNumber === 0 && inside(point, buttons.menu)) {
+      returnToMenu();
+      return;
+    }
+    if (buttonNumber === 2) { state.selectedTower = null; return; }
+    if (buttonNumber !== 0) return;
+    if (point.y >= H - HUD) {
+      if (state.mode === "versus") {
+        for (let i = 0; i < buttons.spawn.length; i++) {
+          if (inside(point, buttons.spawn[i])) {
+            playerSpawnEnemy(SPAWN_ORDER[i]);
+            return;
+          }
+        }
+      }
+      for (let i = 0; i < buttons.build.length; i++) {
+        if (inside(point, buttons.build[i])) {
+          state.buildType = TOWER_ORDER[i];
+          state.selectedTower = null;
+          return;
+        }
+      }
+      if (state.selectedTower && inside(point, buttons.upgrade)) upgradeSelected();
+      return;
+    }
+    if (point.y < 0 || point.y >= H - HUD || point.x < 0 || point.x >= W) return;
+    const cell = cellAt(point.x, point.y);
+    state.cursor = cell;
+    placeOrSelect(cell.c, cell.r);
+  }
+
+  // ---------- 事件 ----------
+  canvas.addEventListener("pointermove", event => {
+    if (state.scene !== "game" || state.paused || state.over || state.won) return;
+    const point = mousePoint(event);
+    if (point.x >= 0 && point.x < W && point.y >= 0 && point.y < H - HUD) {
+      state.cursor = cellAt(point.x, point.y);
+    }
+  });
+  canvas.addEventListener("pointerdown", event => {
+    event.preventDefault();
+    if (event.pointerType === "touch") canvas.setPointerCapture(event.pointerId);
+    startAudio();
+    const point = mousePoint(event);
+    if (state.scene === "menu") handleMenuClick(point);
+    else handleGameClick(point, event.button);
+  });
+  canvas.addEventListener("contextmenu", event => event.preventDefault());
+
+  window.addEventListener("keydown", event => {
+    if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(event.key)) event.preventDefault();
+    startAudio();
+    const key = event.key.toLowerCase();
+    if (state.scene === "menu") {
+      if (key === "arrowleft" || key === "arrowright") {
+        state.difficulty = (state.difficulty + (key === "arrowright" ? 1 : -1) + DIFFICULTIES.length) % DIFFICULTIES.length;
+      } else if (key === "e") {
+        const order = ["standard", "endless", "versus"];
+        state.mode = order[(order.indexOf(state.mode) + 1) % order.length];
+      } else if (key === "enter") {
+        startGame();
+      }
+      return;
+    }
+    if (key === "escape" || key === "m") { returnToMenu(); return; }
+    if (key === "r") { startGame(); return; }
+    if (key === "p" && !state.over && !state.won) { state.paused = !state.paused; return; }
+    if (state.paused || state.over || state.won) return;
+    if (key === "arrowup" || key === "w") state.cursor.r = Math.max(0, state.cursor.r - 1);
+    else if (key === "arrowdown" || key === "s") state.cursor.r = Math.min(ROWS - 1, state.cursor.r + 1);
+    else if (key === "arrowleft" || key === "a") state.cursor.c = Math.max(0, state.cursor.c - 1);
+    else if (key === "arrowright" || key === "d") state.cursor.c = Math.min(COLS - 1, state.cursor.c + 1);
+    else if (key === " " || key === "enter") placeOrSelect(state.cursor.c, state.cursor.r);
+    else if (key === "u") upgradeSelected();
+    else if (key === "x") state.selectedTower = null;
+    else if (key === "n" && !state.waveActive && (state.mode === "endless" || state.wave < MAX_WAVES)) state.nextWave = 0;
+    else if (/^[1-6]$/.test(key)) {
+      state.buildType = TOWER_ORDER[Number(key) - 1];
+      state.selectedTower = null;
+    } else if (key === "g") {
+      state.buildType = "gold";
+      state.selectedTower = null;
+    } else if (state.mode === "versus" && /^[7890]$/.test(key)) {
+      const i = "7890".indexOf(key);
+      if (i < SPAWN_ORDER.length) playerSpawnEnemy(SPAWN_ORDER[i]);
+    }
+  });
+
+  // ---------- 主循环 ----------
+  function frame(timestamp) {
+    const dt = Math.min((timestamp - (clock.last || timestamp)) / 1000, 0.05);
+    clock.last = timestamp;
+    if (state.scene === "game" && !state.paused && !state.over && !state.won) update(dt);
+    draw();
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
