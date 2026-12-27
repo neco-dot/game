@@ -304,6 +304,7 @@
   }
 
   function startGame() {
+    requestGameFullscreen();
     resetGame();
     state.scene = "game";
     canvas.classList.add("playing");
@@ -315,6 +316,24 @@
     state.scene = "menu";
     state.paused = false;
     canvas.classList.remove("playing");
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(error => console.warn("退出全屏失败：", error));
+    }
+  }
+
+  function requestGameFullscreen() {
+    if (document.fullscreenElement || !canvas.requestFullscreen) return;
+    canvas.requestFullscreen().catch(error => {
+      console.warn("浏览器未允许自动全屏；可通过 F 键重试。", error);
+    });
+  }
+
+  function toggleGameFullscreen() {
+    if (document.fullscreenElement && document.exitFullscreen) {
+      document.exitFullscreen().catch(error => console.warn("退出全屏失败：", error));
+    } else {
+      requestGameFullscreen();
+    }
   }
 
   function startWave() {
@@ -920,7 +939,7 @@ function combatActive() {
   }
 
   function buildTypeFor(faction) {
-    if (state.mode === "pvp" && TOUCH_LAYOUT) {
+    if (state.mode === "pvp") {
       return faction === "ai" ? state.buildTypeP2 : state.buildTypeP1;
     }
     return state.buildType;
@@ -1072,9 +1091,9 @@ function combatActive() {
     button(buttons.mode.pvp, "双人对抗", state.mode === "pvp" ? "#8a3a3a" : "#303b49", state.mode === "pvp");
     text("狙击克治疗/装甲 · 速射克蜂群 · 溅射/重炮打密集 · 减速克快怪 · 金币塔自动产金", W / 2, 478, 14, "#b8c5bb", "center");
     button(buttons.start, "开始游戏", "#438f62", false, 23);
-    text("Command+1-7 选炮塔 · Option+1-4 派怪 · 点击/Enter 建造 · Backspace 拆塔并返还 50%",
+    text("Command+1-7 选炮塔 · Option+1-4 派怪 · 点击/Enter 建造 · Backspace 拆塔并返还 50% · F 全屏",
       W / 2, 600, 15, "#b0babb", "center");
-    text("双人：P1 WASD+Enter，P2 IJKL+U；底部按钮派怪/升级 · N 下一波 · X 取消",
+    text("双人：P1 WASD+Enter/1-7选塔，P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部按钮派怪/升级",
       W / 2, 630, 15, "#8f9b9e", "center");
     roundedRect(170, 656, 940, 44, 8, "#1a2822", "#ffffff20");
     text(`公告  ${ANNOUNCEMENT}`, W / 2, 678, 14, "#d7e2d9", "center");
@@ -1255,7 +1274,18 @@ function combatActive() {
       TOWER_ORDER.forEach((type, i) => {
         const rect = competitive ? buttons.compactBuild[i] : buttons.build[i];
         const def = TOWERS[type];
-        button(rect, `${def.name} ${def.cost}`, type === state.buildType ? def.color : "#3c3c50", type === state.buildType, competitive ? 12 : 15);
+        const p1Selected = state.mode === "pvp" && type === state.buildTypeP1;
+        const p2Selected = state.mode === "pvp" && type === state.buildTypeP2;
+        const selected = state.mode === "pvp"
+          ? p1Selected || p2Selected
+          : type === state.buildType;
+        button(rect, `${def.name} ${def.cost}`, selected ? def.color : "#3c3c50", selected, competitive ? 12 : 15);
+        if (state.mode === "pvp") {
+          ctx.fillStyle = "#64beff";
+          if (p1Selected) ctx.fillRect(rect.x + 4, rect.y + 3, rect.w / 2 - 6, 3);
+          ctx.fillStyle = "#ffae6e";
+          if (p2Selected) ctx.fillRect(rect.x + rect.w / 2 + 2, rect.y + 3, rect.w / 2 - 6, 3);
+        }
       });
       button(competitive ? buttons.compactPause : buttons.pause, state.paused ? "继续" : "暂停",
         state.paused ? "#548d63" : "#48515a", false, 18);
@@ -1446,7 +1476,10 @@ function combatActive() {
           if (inside(point, buildButtons[i])) {
             state.buildType = TOWER_ORDER[i];
             state.selectedTower = null;
-            if (state.mode === "pvp") state.selectedTower2 = null;
+            if (state.mode === "pvp") {
+              state.buildTypeP1 = state.buildTypeP2 = state.buildType;
+              state.selectedTower2 = null;
+            }
             return;
           }
         }
@@ -1504,6 +1537,10 @@ function combatActive() {
     if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", " "].includes(event.key)) event.preventDefault();
     startAudio();
     const key = event.key.toLowerCase();
+    if (key === "f") {
+      if (!event.repeat) toggleGameFullscreen();
+      return;
+    }
     if (state.scene === "menu") {
       if (key === "arrowleft" || key === "arrowright") {
         state.difficulty = (state.difficulty + (key === "arrowright" ? 1 : -1) + DIFFICULTIES.length) % DIFFICULTIES.length;
@@ -1515,7 +1552,10 @@ function combatActive() {
       }
       return;
     }
-    if (key === "escape" || key === "m") { returnToMenu(); return; }
+    if (key === "escape" || (key === "m" && (state.mode !== "pvp" || event.shiftKey))) {
+      returnToMenu();
+      return;
+    }
     if (key === "r") { startGame(); return; }
     if (key === "p" && !state.over && !state.won) { state.paused = !state.paused; return; }
     if (state.paused || state.over || state.won) return;
@@ -1525,11 +1565,10 @@ function combatActive() {
       return;
     }
     const numberKey = /^(?:Digit|Numpad)([1-7])$/.exec(event.code);
-    if (numberKey && event.metaKey) {
+    if (numberKey && event.metaKey && state.mode !== "pvp") {
       event.preventDefault();
       const type = TOWER_ORDER[Number(numberKey[1]) - 1];
-      if (state.mode === "pvp" && TOUCH_LAYOUT) state.buildTypeP1 = type;
-      else state.buildType = type;
+      state.buildType = type;
       state.selectedTower = null;
       state.selectedTower2 = null;
       return;
@@ -1541,7 +1580,15 @@ function combatActive() {
       return;
     }
     if (state.mode === "pvp") {
-      if (key === "w") state.cursor.r = Math.max(0, state.cursor.r - 1);
+      const p2TowerIndex = "zxcvbnm".indexOf(key);
+      if (numberKey) {
+        event.preventDefault();
+        state.buildTypeP1 = TOWER_ORDER[Number(numberKey[1]) - 1];
+        state.selectedTower = null;
+      } else if (p2TowerIndex >= 0) {
+        state.buildTypeP2 = TOWER_ORDER[p2TowerIndex];
+        state.selectedTower2 = null;
+      } else if (key === "w") state.cursor.r = Math.max(0, state.cursor.r - 1);
       else if (key === "s") state.cursor.r = Math.min(ROWS - 1, state.cursor.r + 1);
       else if (key === "a") state.cursor.c = Math.max(0, state.cursor.c - 1);
       else if (key === "d") state.cursor.c = Math.min(Math.floor(COLS / 2) - 1, state.cursor.c + 1);
@@ -1551,10 +1598,8 @@ function combatActive() {
       else if (key === "l") state.cursor2.c = Math.min(COLS - 1, state.cursor2.c + 1);
       else if (key === "enter") placeOrSelect(state.cursor.c, state.cursor.r, "player");
       else if (key === "u") placeOrSelect(state.cursor2.c, state.cursor2.r, "ai");
-      else if (key === "x") { state.selectedTower = null; state.selectedTower2 = null; }
       else if (key === "g") {
-        if (TOUCH_LAYOUT) state.buildTypeP1 = "gold";
-        else state.buildType = "gold";
+        state.buildType = state.buildTypeP1 = state.buildTypeP2 = "gold";
         state.selectedTower = null; state.selectedTower2 = null;
       }
       return;

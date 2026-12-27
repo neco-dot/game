@@ -11,12 +11,33 @@ except Exception:
     AUDIO = False
 
 VW, VH = 1280, 720
-screen = pygame.display.set_mode((VW, VH))
+window_size = (VW, VH)
+fullscreen = False
+window = pygame.display.set_mode(window_size, pygame.RESIZABLE)
+screen = pygame.Surface((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
+
+def toggle_fullscreen():
+    global fullscreen, window, window_size
+    if fullscreen:
+        window = pygame.display.set_mode(window_size, pygame.RESIZABLE)
+        fullscreen = False
+    else:
+        window_size = window.get_size()
+        window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        fullscreen = True
+
+def window_to_game(pos):
+    width, height = window.get_size()
+    scale = min(width / VW, height / VH)
+    render_width, render_height = int(VW * scale), int(VH * scale)
+    offset_x, offset_y = (width - render_width) // 2, (height - render_height) // 2
+    return math.floor((pos[0] - offset_x) / scale), math.floor((pos[1] - offset_y) / scale)
+
 VERSION = "v1.6.2"
-ANNOUNCEMENT = "缩小范围攻击半径，降低速射频率，金币塔按战况调整产金。"
+ANNOUNCEMENT = "按血量决定派怪冷却；互殴优先高血量；炮塔按距离索敌。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -141,7 +162,7 @@ PATH_CELLS = [p[:] for p in FALLBACK_PATH]
 pts = [((x + .5) * CELL, (y + .5) * CELL) for x, y in PATH_CELLS]
 road = build_road(PATH_CELLS)
 
-# ---------- 配置（经济平衡已调整） ----------
+# ---------- 配置 ----------
 ENEMY_TYPES = {
     "normal": (30, 55, 12, 14, (220, 60, 60)),
     "fast":   (20, 110, 14, 11, (255, 180, 60)),
@@ -156,13 +177,13 @@ TOWER_TYPES = {
     "sniper": {"cost": 100, "rg": 310, "dm": 50, "fi": 1.30, "color": (100, 220, 100), "special": None,
                "bonus": {"healer": 1.8, "armor": 1.45}, "targetPriority": "healer"},
     "splash": {"cost": 90,  "rg": 135, "dm": 16, "fi": 0.85, "color": (255, 140, 40),  "special": "splash",
-               "splash_radius": 55, "bonus": {"swarm": 1.15}},
+               "splash_radius": 75, "bonus": {"swarm": 1.15}},
     "slow":   {"cost": 70,  "rg": 160, "dm": 8,  "fi": 0.65, "color": (120, 200, 255), "special": "slow",
                "slowFactor": 0.45, "slowDuration": 1.6, "bonus": {}},
-    "rapid":  {"cost": 90,  "rg": 135, "dm": 8,  "fi": 0.24, "color": (240, 100, 170), "special": None,
+    "rapid":  {"cost": 90,  "rg": 135, "dm": 8,  "fi": 0.18, "color": (240, 100, 170), "special": None,
                "bonus": {"swarm": 1.8, "fast": 1.25, "armor": 0.65}},
     "cannon": {"cost": 130, "rg": 180, "dm": 45, "fi": 1.45, "color": (190, 110, 65),  "special": "splash",
-               "splash_radius": 65, "bonus": {"armor": 1.4, "boss": 1.2}},
+               "splash_radius": 90, "bonus": {"armor": 1.4, "boss": 1.2}},
     "gold":   {"cost": 100, "rg": 0,   "dm": 0,  "fi": 3.5,  "color": (245, 200, 25),  "special": "gold",
                "income": 12, "bonus": {}},
 }
@@ -189,6 +210,10 @@ NUMBER_KEYS = {
     **{pygame.K_1 + i: i for i in range(7)},
     **{pygame.K_KP1 + i: i for i in range(7)},
 }
+P2_TOWER_KEYS = {
+    pygame.K_z: 0, pygame.K_x: 1, pygame.K_c: 2, pygame.K_v: 3,
+    pygame.K_b: 4, pygame.K_n: 5, pygame.K_m: 6,
+}
 SPAWN_NUMBER_KEYS = {
     **{pygame.K_1 + i: i for i in range(len(SPAWN_ORDER))},
     **{pygame.K_KP1 + i: i for i in range(len(SPAWN_ORDER))},
@@ -200,15 +225,19 @@ DIFFICULTIES = [
     {"name": "困难", "hp": 1.5, "speed": 1.15, "reward": 0.85, "lives": 15, "gold": 300, "spawn": 1.15, "ai": 1.2},
 ]
 
-# AI 行为配置：决策间隔、派怪冷却、金币塔上限、升级概率、攒钱概率、批量派怪上限
+# AI 行为配置
 AI_CONFIG = {
-    0: {"interval": 2.2, "spawn_cd": 4.0, "allow_gold": False, "max_gold": 0,
+    0: {"interval": 2.2, "allow_gold": False, "max_gold": 0,
         "upgrade_chance": 0.10, "save_chance": 0.0, "batch_max": 1},
-    1: {"interval": 1.5, "spawn_cd": 2.5, "allow_gold": True,  "max_gold": 1,
+    1: {"interval": 1.5, "allow_gold": True,  "max_gold": 1,
         "upgrade_chance": 0.35, "save_chance": 0.3, "batch_max": 2},
-    2: {"interval": 1.0, "spawn_cd": 1.6, "allow_gold": True,  "max_gold": 2,
+    2: {"interval": 1.0, "allow_gold": True,  "max_gold": 2,
         "upgrade_chance": 0.50, "save_chance": 0.5, "batch_max": 3},
 }
+
+def spawn_cooldown_for(hp):
+    """按血量决定派怪冷却：血量越高冷却越长，至少 0.4s"""
+    return max(0.4, 0.5 + hp / 200.0)
 
 difficulty_index = 1
 game_mode = "normal"
@@ -228,7 +257,7 @@ for di, d in enumerate(DIFFICULTIES):
                             ("versus", "对抗 AI"), ("pvp", "双人对抗")]:
         HUD_LABEL[(di, mode)] = render_text(sf, f"{d['name']} · {mode_text}", (200, 200, 200))
 
-# 按钮（7 个炮塔按钮紧凑布局）
+# 按钮
 UP_BTN = pygame.Rect(1050, VH - HUD + 50, 94, 32)
 DEMOLISH_BTN = pygame.Rect(1150, VH - HUD + 50, 100, 32)
 BUILD_BTNS = [pygame.Rect(12 + i * 148, VH - HUD + 50, 140, 40) for i in range(len(TOWER_ORDER))]
@@ -359,6 +388,7 @@ def damage(enemy, amount, source_type, source_faction):
         enemy.killed_by = source_faction
 
 def fight_enemies(dt):
+    """竞争模式近战互殴：优先打血量比自己高的，没有再打比自己低的"""
     for enemy in E:
         enemy.in_combat = False
         enemy.combat_cd = max(0., enemy.combat_cd - dt)
@@ -370,14 +400,25 @@ def fight_enemies(dt):
             continue
         target_enemy = None
         target_distance = r2 + 1
+        # 第一轮：血量比自己高的
         for other in E:
-            if not other.ok or other.faction == enemy.faction or other.hp > enemy.hp:
+            if not other.ok or other.faction == enemy.faction or other.hp <= enemy.hp:
                 continue
             dx, dy = other.x - enemy.x, other.y - enemy.y
             distance = dx * dx + dy * dy
             if distance <= r2 and distance < target_distance:
                 target_enemy = other
                 target_distance = distance
+        # 第二轮：没有更高的，再找血量比自己低的（含相同）
+        if target_enemy is None:
+            for other in E:
+                if not other.ok or other.faction == enemy.faction or other.hp > enemy.hp:
+                    continue
+                dx, dy = other.x - enemy.x, other.y - enemy.y
+                distance = dx * dx + dy * dy
+                if distance <= r2 and distance < target_distance:
+                    target_enemy = other
+                    target_distance = distance
         if target_enemy:
             enemy.in_combat = True
             target_enemy.in_combat = True
@@ -391,9 +432,12 @@ tower_map = {}
 gold, lives, wave = 320, 20, 0
 ai_gold, ai_lives, ai_timer = 0, 0, 0.
 ai_spawn_cd = 0.0
+player_spawn_cd = 0.0
 ai_recent_spawns = []
 wa, sq, st, wd, over, win, sel, sel2 = False, [], 0., 3., False, False, None, None
 build_type = "base"
+build_type_p1 = "base"
+build_type_p2 = "base"
 paused = False
 cursor_c, cursor_r = 2, 1
 cursor2_c, cursor2_r = COLS - 3, 1
@@ -430,9 +474,9 @@ def make_enemy(typ, faction="enemy", direction=1):
     return e
 
 def target(t):
-    """找射程内最靠前/优先级的敌人"""
+    """炮塔索敌：距离最近的优先；狙击塔的 healer 优先级最高"""
     if t.is_gold: return None
-    best, bp = None, -1
+    best, bp = None, float("inf")
     r2 = t.rg * t.rg
     prio_healer = t.targetPriority == "healer"
     for e in E:
@@ -440,18 +484,22 @@ def target(t):
         if game_mode in COMPETITIVE_MODES and not can_tower_attack(t.faction, e.faction):
             continue
         dx, dy = e.x - t.x, e.y - t.y
-        if dx * dx + dy * dy > r2: continue
-        prio = PRIO_HEALER if (prio_healer and e.typ == "healer") else 0
-        score = prio + e.pg
-        if score > bp:
+        d2 = dx * dx + dy * dy
+        if d2 > r2: continue
+        # healer 优先级最高，其他按距离平方最小
+        if prio_healer and e.typ == "healer":
+            score = -1
+        else:
+            score = d2
+        if score < bp:
             bp, best = score, e
     return best
 
 def reset():
     global E, T, B, gold, lives, wave, wa, sq, st, wd, over, win, sel, sel2
-    global build_type, paused, cursor_c, cursor_r, cursor2_c, cursor2_r
+    global build_type, build_type_p1, build_type_p2, paused, cursor_c, cursor_r, cursor2_c, cursor2_r
     global pts, road, PATH_CELLS
-    global ai_gold, ai_lives, ai_timer, ai_spawn_cd
+    global ai_gold, ai_lives, ai_timer, ai_spawn_cd, player_spawn_cd
 
     PATH_CELLS = generate_path()
     pts = [((x + .5) * CELL, (y + .5) * CELL) for x, y in PATH_CELLS]
@@ -463,7 +511,7 @@ def reset():
     tower_map.clear()
     gold, lives, wave = d["gold"], d["lives"], 0
     wa, sq, st, wd, over, win, sel, sel2 = False, [], 0., 3., False, False, None, None
-    build_type = "base"; paused = False
+    build_type = build_type_p1 = build_type_p2 = "base"; paused = False
     cursor_c, cursor_r = 2, 1
     cursor2_c, cursor2_r = COLS - 3, 1
 
@@ -471,6 +519,7 @@ def reset():
     ai_lives = d["lives"]
     ai_timer = 1.5
     ai_spawn_cd = 0.0
+    player_spawn_cd = 0.0
     ai_recent_spawns.clear()
 
 def start_game():
@@ -508,13 +557,13 @@ def apply_tower_upgrade(t):
         t.income += 10
         t.fi = max(2.5, t.fi - 0.3)
     elif t.typ == "rapid":
-        t.dm += 2; t.fi = max(.20, t.fi - .01)
+        t.dm += 2; t.fi = max(.1, t.fi - .01)
     elif t.typ == "cannon":
-        t.dm += 12; t.rg += 10; t.fi = max(1.0, t.fi - .05); t.splash_radius += 5
+        t.dm += 12; t.rg += 10; t.fi = max(1.0, t.fi - .05); t.splash_radius += 8
     elif t.typ == "sniper":
         t.dm += 18; t.rg += 25
     elif t.typ == "splash":
-        t.dm += 5; t.rg += 10; t.fi = max(.55, t.fi - .03); t.splash_radius += 5
+        t.dm += 5; t.rg += 10; t.fi = max(.55, t.fi - .03); t.splash_radius += 8
     elif t.typ == "slow":
         t.dm += 3; t.rg += 10; t.slowFactor = max(.3, t.slowFactor - .03)
     else:
@@ -524,13 +573,13 @@ def try_upgrade(t):
     global gold, ai_gold
     if game_mode in COMPETITIVE_MODES and t.lv >= MAX_COMPETITIVE_TOWER_LEVEL:
         return False
-    cst = (100 if game_mode in COMPETITIVE_MODES else 50) * t.lv
+    cst = tower_upgrade_cost(t)
     if game_mode == "pvp" and t.faction == "ai":
-        if ai_gold < cst: return
+        if ai_gold < cst: return False
         ai_gold -= cst
     else:
-        if game_mode == "versus" and t.faction == "ai": return
-        if gold < cst: return
+        if game_mode == "versus" and t.faction == "ai": return False
+        if gold < cst: return False
         gold -= cst
     t.invested += cst
     t.lv += 1
@@ -668,6 +717,7 @@ def ai_place_tower(typ=None):
     return True
 
 def ai_spawn_enemy(typ=None):
+    """AI 派怪，冷却按怪血量决定"""
     global ai_gold, ai_spawn_cd
     if typ is None:
         typ = ai_choose_spawn_type()
@@ -676,7 +726,8 @@ def ai_spawn_enemy(typ=None):
     if ai_gold < cost: return False
     ai_gold -= cost
     E.append(make_enemy(typ, faction="enemy", direction=-1))
-    ai_spawn_cd = AI_CONFIG[difficulty_index]["spawn_cd"]
+    hp = ENEMY_TYPES[typ][0]
+    ai_spawn_cd = spawn_cooldown_for(hp)
     ai_recent_spawns.append(typ)
     if len(ai_recent_spawns) > 3:
         ai_recent_spawns.pop(0)
@@ -705,9 +756,8 @@ def ai_try_upgrade():
     return True
 
 def ai_update(dt):
-    global ai_timer, ai_spawn_cd
+    global ai_timer
     if over or win or game_mode != "versus": return
-    ai_spawn_cd = max(0.0, ai_spawn_cd - dt)
     ai_timer -= dt
     if ai_timer > 0: return
     cfg = AI_CONFIG[difficulty_index]
@@ -718,7 +768,7 @@ def ai_update(dt):
     n_attack = len(ai_towers) - n_gold
     player_enemies = [e for e in E if e.ok and e.faction == "player"]
 
-    # 1. 紧急防守：玩家怪多且 AI 塔少
+    # 1. 紧急防守
     if len(player_enemies) >= 2 and n_attack < MAX_COMPETITIVE_ATTACK_TOWERS:
         typ = ai_choose_tower_type()
         if ai_gold >= TOWER_TYPES[typ]["cost"]:
@@ -758,26 +808,36 @@ def ai_update(dt):
             if not ai_spawn_enemy(typ): break
 
 def player_spawn_enemy(typ, faction="player"):
-    """从玩家所属一侧派怪"""
-    global gold, ai_gold
+    """派怪；按怪血量决定冷却。faction="ai" 用于 pvp 模式下 P2 派怪"""
+    global gold, ai_gold, player_spawn_cd, ai_spawn_cd
     cost = SPAWN_COST[typ]
     if faction == "ai":
+        if ai_spawn_cd > 0: return
         if ai_gold < cost: return
         ai_gold -= cost
         direction = -1
     else:
+        if player_spawn_cd > 0: return
         if gold < cost: return
         gold -= cost
         direction = 1
     E.append(make_enemy(typ, faction=faction, direction=direction))
+    hp = ENEMY_TYPES[typ][0]
+    cd = spawn_cooldown_for(hp)
+    if faction == "ai":
+        ai_spawn_cd = cd
+    else:
+        player_spawn_cd = cd
     play(S_BUILD)
-
-def combat_active():
-    return bool(E) or (game_mode not in COMPETITIVE_MODES and wa)
 
 def update(dt):
     global gold, lives, ai_gold, ai_lives, wa, wd, st, over, win
+    global ai_spawn_cd, player_spawn_cd
     if over or win: return
+    # 统一递减派怪冷却（versus 和 pvp 都要）
+    ai_spawn_cd = max(0.0, ai_spawn_cd - dt)
+    player_spawn_cd = max(0.0, player_spawn_cd - dt)
+
     if game_mode not in COMPETITIVE_MODES:
         if not wa:
             if game_mode == "endless" or wave < MAXW:
@@ -810,7 +870,7 @@ def update(dt):
 
     heal_enemies(dt)
 
-    # 处理死亡：按击杀方分金币
+    # 处理死亡
     dead = [e for e in E if not e.ok]
     if dead:
         for e in dead:
@@ -823,13 +883,12 @@ def update(dt):
         if any(not e.done for e in dead): play(S_COIN)
         E[:] = [e for e in E if e.ok]
 
-    # 塔更新：金币塔产钱，攻击塔开火
-    gold_income_multiplier = 0.5 if combat_active() else 1.5
+    # 塔更新
     for t in T:
         if t.is_gold:
             t.gold_timer -= dt
             if t.gold_timer <= 0:
-                gain = t.income * t.lv * gold_income_multiplier
+                gain = t.income * t.lv
                 if t.faction == "ai": ai_gold += gain
                 else: gold += gain
                 t.gold_timer = t.fi
@@ -847,7 +906,7 @@ def update(dt):
     for b in B: b.up(dt)
     B[:] = [b for b in B if b.ok]
 
-    # 波次结束 + 每波奖励（仅非对抗模式）
+    # 波次结束（仅非对抗模式）
     if game_mode not in COMPETITIVE_MODES and wa and not sq and not E:
         wa = False
         gold += WAVE_BONUS
@@ -877,12 +936,15 @@ def try_place(c, r, faction="player"):
     if game_mode in COMPETITIVE_MODES:
         if (faction == "player" and c >= COLS // 2) or (faction == "ai" and c < COLS // 2):
             set_selected(None); return
-    cost = TOWER_TYPES[build_type]["cost"]
+    tower_type = build_type_p2 if game_mode == "pvp" and faction == "ai" else (
+        build_type_p1 if game_mode == "pvp" else build_type
+    )
+    cost = TOWER_TYPES[tower_type]["cost"]
     wallet = ai_gold if faction == "ai" else gold
-    if competitive_tower_limit_reached(build_type, faction):
+    if competitive_tower_limit_reached(tower_type, faction):
         set_selected(None); return
     if wallet >= cost:
-        t = Tower(c, r, build_type, faction=faction)
+        t = Tower(c, r, tower_type, faction=faction)
         T.append(t)
         tower_map[(c, r)] = t
         if faction == "ai":
@@ -920,7 +982,6 @@ def draw_menu():
         label = render_text(f, text, (255, 255, 255))
         screen.blit(label, (btn.centerx - label.get_width() // 2, btn.centery - label.get_height() // 2))
 
-    # 克制提示放在模式按钮和开始按钮之间
     tip = render_text(sf, "狙击克治疗/装甲 · 速射克蜂群 · 溅射/重炮打密集 · 减速克快怪 · 金币塔自动产金", (180, 190, 170))
     screen.blit(tip, (VW // 2 - tip.get_width() // 2, 475))
 
@@ -929,9 +990,9 @@ def draw_menu():
     screen.blit(label, (START_BTN.centerx - label.get_width() // 2, START_BTN.centery - label.get_height() // 2))
 
     for i, text in enumerate([
-        "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中",
+        "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中 · F11 全屏",
         "Command+1-7 选炮塔 · Option+1-4 派怪 · U 升级 · Backspace 拆除所选塔(返还一半)",
-        "双人对抗: P1 WASD+Enter，P2 IJKL+U；底部按钮选塔/派怪，怪物可近战互殴",
+        "双人: P1 WASD+Enter/1-7选塔；P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部按钮派怪",
     ]):
         t = render_text(sf, text, (170, 180, 195))
         screen.blit(t, (VW // 2 - t.get_width() // 2, 590 + i * 26))
@@ -988,6 +1049,8 @@ def draw_game():
         hp_col = (80, 160, 240) if (game_mode in COMPETITIVE_MODES and e.faction == "player") else (80, 240, 80)
         pygame.draw.rect(screen, (60, 0, 0), (ex - e.r, ey - e.r - 8, bw, 5))
         pygame.draw.rect(screen, hp_col, (ex - e.r, ey - e.r - 8, int(bw * rt), 5))
+        if e.in_combat:
+            pygame.draw.circle(screen, (255, 210, 74), (ex, ey), e.r + 3, 2)
         if e.slow_t > 0: pygame.draw.circle(screen, (120, 200, 255), (ex, ey), e.r + 4, 2)
         if e.heal_flash > 0: pygame.draw.circle(screen, (80, 220, 130), (ex, ey), 100, 2)
 
@@ -996,6 +1059,9 @@ def draw_game():
         screen.blit(surf, surf.get_rect(center=(int(b.x), int(b.y))))
 
     def draw_build_cursor(cc, cr, faction, selected):
+        tower_type = build_type_p2 if game_mode == "pvp" and faction == "ai" else (
+            build_type_p1 if game_mode == "pvp" else build_type
+        )
         rc = pygame.Rect(cc * CELL, cr * CELL, CELL, CELL)
         existing = tower_map.get((cc, cr))
         if existing:
@@ -1010,10 +1076,10 @@ def draw_game():
                 (faction == "player" and cc >= COLS // 2)
                 or (faction == "ai" and cc < COLS // 2)):
             pygame.draw.rect(screen, (255, 80, 80), rc, 4)
-        elif competitive_tower_limit_reached(build_type, faction):
+        elif competitive_tower_limit_reached(tower_type, faction):
             pygame.draw.rect(screen, (255, 80, 80), rc, 4)
         else:
-            cfg = TOWER_TYPES[build_type]
+            cfg = TOWER_TYPES[tower_type]
             wallet = ai_gold if faction == "ai" else gold
             cl = (0, 255, 120) if wallet >= cfg["cost"] else (255, 80, 80)
             pygame.draw.rect(screen, cl, rc, 4)
@@ -1037,7 +1103,13 @@ def draw_game():
         screen.blit(HUD_LABEL[(difficulty_index, game_mode)], (780, y_info + 4))
         p1_count = sum(t.faction == "player" and not t.is_gold for t in T)
         screen.blit(tdyn(sf, f"炮塔 {p1_count}/{MAX_COMPETITIVE_ATTACK_TOWERS}", (200, 200, 200)), (930, y_info + 4))
-        screen.blit(tdyn(sf, f"剩余敌人: {len(E) + len(sq)}", (200, 200, 200)), (1080, y_info))
+        # 派怪冷却指示
+        cd_left = player_spawn_cd if game_mode == "pvp" else player_spawn_cd
+        cd_text = f"冷却 {cd_left:.1f}s" if cd_left > 0.05 else "可派怪"
+        cd_color = (255, 140, 140) if cd_left > 0.05 else (140, 255, 160)
+        screen.blit(tdyn(sf, cd_text, cd_color), (1050, y_info + 4))
+        # 剩余敌人位置挪到下方，避免和冷却重叠
+        screen.blit(tdyn(sf, f"剩余敌人: {len(E) + len(sq)}", (200, 200, 200)), (1160, y_info + 4))
 
         spawn_groups = [
             (COMPACT_SPAWN_BTNS_P1, "player", "P1"),
@@ -1050,10 +1122,14 @@ def draw_game():
             for i, typ in enumerate(SPAWN_ORDER):
                 btn = buttons_group[i]
                 wallet = ai_gold if faction == "ai" else gold
-                color = (80, 80, 140) if wallet >= SPAWN_COST[typ] else (50, 50, 60)
+                cd = ai_spawn_cd if faction == "ai" else player_spawn_cd
+                on_cd = cd > 0.05
+                color = (80, 80, 140) if (wallet >= SPAWN_COST[typ] and not on_cd) else (50, 50, 60)
                 pygame.draw.rect(screen, color, btn, border_radius=5)
                 name = f"{label} {SPAWN_NAME[typ]} {SPAWN_COST[typ]}" if game_mode == "pvp" else f"{SPAWN_NAME[typ]} {SPAWN_COST[typ]}"
-                txt = render_text(sf, name, (255, 255, 255))
+                if on_cd:
+                    name = f"{label} {SPAWN_NAME[typ]} CD{cd:.1f}" if game_mode == "pvp" else f"{SPAWN_NAME[typ]} CD{cd:.1f}"
+                txt = render_text(sf, name, (255, 255, 255) if not on_cd else (170, 170, 170))
                 screen.blit(txt, txt.get_rect(center=btn.center))
     else:
         wave_label = f"{wave}/∞" if game_mode == "endless" else f"{wave}/{MAXW}"
@@ -1065,18 +1141,25 @@ def draw_game():
 
     for i, typ in enumerate(TOWER_ORDER):
         btn = COMPACT_BUILD_BTNS[i] if game_mode in COMPETITIVE_MODES else BUILD_BTNS[i]
-        cl = TOWER_TYPES[typ]["color"] if typ == build_type else (60, 60, 80)
+        p1_selected = game_mode == "pvp" and typ == build_type_p1
+        p2_selected = game_mode == "pvp" and typ == build_type_p2
+        selected = p1_selected or p2_selected or (game_mode != "pvp" and typ == build_type)
+        cl = TOWER_TYPES[typ]["color"] if selected else (60, 60, 80)
         pygame.draw.rect(screen, cl, btn, border_radius=6)
-        if typ == build_type: pygame.draw.rect(screen, (255, 255, 255), btn, 2, border_radius=6)
+        if selected: pygame.draw.rect(screen, (255, 255, 255), btn, 2, border_radius=6)
         txt = BUILD_TXT[typ]
         screen.blit(txt, (btn.centerx - txt.get_width() // 2, btn.centery - txt.get_height() // 2))
+        if game_mode == "pvp":
+            if p1_selected:
+                pygame.draw.line(screen, (100, 190, 255), (btn.left + 5, btn.top + 4),
+                                 (btn.centerx - 3, btn.top + 4), 3)
+            if p2_selected:
+                pygame.draw.line(screen, (255, 170, 100), (btn.centerx + 3, btn.top + 4),
+                                 (btn.right - 5, btn.top + 4), 3)
 
     def draw_upgrade(t, button, demolish_button, wallet, info_x):
         if t.is_gold:
-            income_multiplier = 0.5 if combat_active() else 1.5
-            phase = "战斗×0.5" if income_multiplier == 0.5 else "休战×1.5"
-            income = int(t.income * t.lv * income_multiplier)
-            info = f"Lv{t.lv} 产金:{income}/{t.fi:.2f}s {phase}"
+            info = f"Lv{t.lv} 产能:{t.income * t.lv}/{t.fi:.2f}s"
             color = (255, 230, 130)
         else:
             info = f"Lv{t.lv} 射程:{int(t.rg)} 伤害:{t.dm} 间隔:{t.fi:.2f}s"
@@ -1161,8 +1244,12 @@ while run:
     dt = min(clock.tick(60) / 1000., .05)
     for ev in pygame.event.get():
         if ev.type == pygame.QUIT: run = False
+        elif ev.type == pygame.VIDEORESIZE and not fullscreen:
+            window_size = (max(640, ev.w), max(360, ev.h))
+            window = pygame.display.set_mode(window_size, pygame.RESIZABLE)
         elif ev.type == pygame.KEYDOWN:
-            if ev.key == pygame.K_ESCAPE: run = False
+            if ev.key == pygame.K_F11: toggle_fullscreen()
+            elif ev.key == pygame.K_ESCAPE: run = False
             elif not game_started:
                 if ev.key in (pygame.K_LEFT, pygame.K_RIGHT):
                     difficulty_index = (difficulty_index + (1 if ev.key == pygame.K_RIGHT else -1)) % len(DIFFICULTIES)
@@ -1172,7 +1259,7 @@ while run:
                 elif ev.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     start_game()
             elif ev.key == pygame.K_r: start_game()
-            elif ev.key == pygame.K_m:
+            elif ev.key == pygame.K_m and (game_mode != "pvp" or ev.mod & pygame.KMOD_SHIFT):
                 game_started = False
                 pygame.mouse.set_visible(True)
                 reset()
@@ -1182,14 +1269,20 @@ while run:
                 pass
             elif ev.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
                 try_demolish(sel or sel2)
-            elif ev.key in NUMBER_KEYS and ev.mod & pygame.KMOD_META:
+            elif ev.key in NUMBER_KEYS and ev.mod & pygame.KMOD_META and game_mode != "pvp":
                 build_type = TOWER_ORDER[NUMBER_KEYS[ev.key]]
                 sel = None; sel2 = None
             elif (ev.key in SPAWN_NUMBER_KEYS and ev.mod & pygame.KMOD_ALT
                   and game_mode in COMPETITIVE_MODES):
                 player_spawn_enemy(SPAWN_ORDER[SPAWN_NUMBER_KEYS[ev.key]])
             elif game_mode == "pvp":
-                if ev.key == pygame.K_w: cursor_r = max(0, cursor_r - 1)
+                if ev.key in NUMBER_KEYS:
+                    build_type_p1 = TOWER_ORDER[NUMBER_KEYS[ev.key]]
+                    sel = None
+                elif ev.key in P2_TOWER_KEYS:
+                    build_type_p2 = TOWER_ORDER[P2_TOWER_KEYS[ev.key]]
+                    sel2 = None
+                elif ev.key == pygame.K_w: cursor_r = max(0, cursor_r - 1)
                 elif ev.key == pygame.K_s: cursor_r = min(ROWS - 1, cursor_r + 1)
                 elif ev.key == pygame.K_a: cursor_c = max(0, cursor_c - 1)
                 elif ev.key == pygame.K_d: cursor_c = min(COLS // 2 - 1, cursor_c + 1)
@@ -1201,10 +1294,9 @@ while run:
                     try_place(cursor_c, cursor_r, "player")
                 elif ev.key == pygame.K_u:
                     try_place(cursor2_c, cursor2_r, "ai")
-                elif ev.key == pygame.K_x:
-                    sel = None; sel2 = None
                 elif ev.key == pygame.K_g:
-                    build_type = "gold"; sel = None; sel2 = None
+                    build_type = build_type_p1 = build_type_p2 = "gold"
+                    sel = None; sel2 = None
             else:
                 if ev.key in (pygame.K_UP, pygame.K_w): cursor_r = max(0, cursor_r - 1)
                 elif ev.key in (pygame.K_DOWN, pygame.K_s): cursor_r = min(ROWS - 1, cursor_r + 1)
@@ -1222,11 +1314,11 @@ while run:
                     wd = 0.
         elif ev.type == pygame.MOUSEMOTION:
             if game_started and game_mode != "pvp" and not paused and not over and not win:
-                mx, my = ev.pos
+                mx, my = window_to_game(ev.pos)
                 if 0 <= mx < VW and 0 <= my < VH - HUD:
                     cursor_c, cursor_r = mx // CELL, my // CELL
         elif ev.type == pygame.MOUSEBUTTONDOWN:
-            mx, my = pygame.mouse.get_pos()
+            mx, my = window_to_game(ev.pos)
             if not game_started:
                 if ev.button == 1:
                     for i in range(len(DIFFICULTIES)):
@@ -1265,7 +1357,11 @@ while run:
                         for i, typ in enumerate(TOWER_ORDER):
                             build_buttons = COMPACT_BUILD_BTNS if game_mode in COMPETITIVE_MODES else BUILD_BTNS
                             if build_buttons[i].collidepoint(mx, my):
-                                build_type = typ; sel = None; hit = True; break
+                                build_type = typ
+                                if game_mode == "pvp":
+                                    build_type_p1 = build_type_p2 = typ
+                                    sel2 = None
+                                sel = None; hit = True; break
                         if game_mode == "pvp" and sel and UP_BTN_P1.collidepoint(mx, my):
                             try_upgrade(sel); hit = True
                         if game_mode == "pvp" and sel2 and UP_BTN_P2.collidepoint(mx, my):
@@ -1294,6 +1390,12 @@ while run:
     sync_mouse_capture()
     if game_started and not over and not win and not paused: update(dt)
     draw()
+    width, height = window.get_size()
+    scale = min(width / VW, height / VH)
+    render_size = (int(VW * scale), int(VH * scale))
+    render_pos = ((width - render_size[0]) // 2, (height - render_size[1]) // 2)
+    window.fill((0, 0, 0))
+    window.blit(pygame.transform.scale(screen, render_size), render_pos)
     pygame.display.flip()
 pygame.event.set_grab(False)
 pygame.mouse.set_visible(True)
