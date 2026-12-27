@@ -15,8 +15,8 @@ screen = pygame.display.set_mode((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
-VERSION = "v1.6.1"
-ANNOUNCEMENT = "修正双人对抗双方炮塔的敌我识别。"
+VERSION = "v1.6.2"
+ANNOUNCEMENT = "缩小范围攻击半径，降低速射频率，金币塔按战况调整产金。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -156,13 +156,13 @@ TOWER_TYPES = {
     "sniper": {"cost": 100, "rg": 310, "dm": 50, "fi": 1.30, "color": (100, 220, 100), "special": None,
                "bonus": {"healer": 1.8, "armor": 1.45}, "targetPriority": "healer"},
     "splash": {"cost": 90,  "rg": 135, "dm": 16, "fi": 0.85, "color": (255, 140, 40),  "special": "splash",
-               "splash_radius": 75, "bonus": {"swarm": 1.15}},
+               "splash_radius": 55, "bonus": {"swarm": 1.15}},
     "slow":   {"cost": 70,  "rg": 160, "dm": 8,  "fi": 0.65, "color": (120, 200, 255), "special": "slow",
                "slowFactor": 0.45, "slowDuration": 1.6, "bonus": {}},
-    "rapid":  {"cost": 90,  "rg": 135, "dm": 8,  "fi": 0.18, "color": (240, 100, 170), "special": None,
+    "rapid":  {"cost": 90,  "rg": 135, "dm": 8,  "fi": 0.24, "color": (240, 100, 170), "special": None,
                "bonus": {"swarm": 1.8, "fast": 1.25, "armor": 0.65}},
     "cannon": {"cost": 130, "rg": 180, "dm": 45, "fi": 1.45, "color": (190, 110, 65),  "special": "splash",
-               "splash_radius": 90, "bonus": {"armor": 1.4, "boss": 1.2}},
+               "splash_radius": 65, "bonus": {"armor": 1.4, "boss": 1.2}},
     "gold":   {"cost": 100, "rg": 0,   "dm": 0,  "fi": 3.5,  "color": (245, 200, 25),  "special": "gold",
                "income": 12, "bonus": {}},
 }
@@ -508,13 +508,13 @@ def apply_tower_upgrade(t):
         t.income += 10
         t.fi = max(2.5, t.fi - 0.3)
     elif t.typ == "rapid":
-        t.dm += 2; t.fi = max(.1, t.fi - .01)
+        t.dm += 2; t.fi = max(.20, t.fi - .01)
     elif t.typ == "cannon":
-        t.dm += 12; t.rg += 10; t.fi = max(1.0, t.fi - .05); t.splash_radius += 8
+        t.dm += 12; t.rg += 10; t.fi = max(1.0, t.fi - .05); t.splash_radius += 5
     elif t.typ == "sniper":
         t.dm += 18; t.rg += 25
     elif t.typ == "splash":
-        t.dm += 5; t.rg += 10; t.fi = max(.55, t.fi - .03); t.splash_radius += 8
+        t.dm += 5; t.rg += 10; t.fi = max(.55, t.fi - .03); t.splash_radius += 5
     elif t.typ == "slow":
         t.dm += 3; t.rg += 10; t.slowFactor = max(.3, t.slowFactor - .03)
     else:
@@ -772,6 +772,9 @@ def player_spawn_enemy(typ, faction="player"):
     E.append(make_enemy(typ, faction=faction, direction=direction))
     play(S_BUILD)
 
+def combat_active():
+    return bool(E) or (game_mode not in COMPETITIVE_MODES and wa)
+
 def update(dt):
     global gold, lives, ai_gold, ai_lives, wa, wd, st, over, win
     if over or win: return
@@ -821,11 +824,12 @@ def update(dt):
         E[:] = [e for e in E if e.ok]
 
     # 塔更新：金币塔产钱，攻击塔开火
+    gold_income_multiplier = 0.5 if combat_active() else 1.5
     for t in T:
         if t.is_gold:
             t.gold_timer -= dt
             if t.gold_timer <= 0:
-                gain = t.income * t.lv
+                gain = t.income * t.lv * gold_income_multiplier
                 if t.faction == "ai": ai_gold += gain
                 else: gold += gain
                 t.gold_timer = t.fi
@@ -1069,7 +1073,10 @@ def draw_game():
 
     def draw_upgrade(t, button, demolish_button, wallet, info_x):
         if t.is_gold:
-            info = f"Lv{t.lv} 产能:{t.income * t.lv}/{t.fi:.2f}s"
+            income_multiplier = 0.5 if combat_active() else 1.5
+            phase = "战斗×0.5" if income_multiplier == 0.5 else "休战×1.5"
+            income = int(t.income * t.lv * income_multiplier)
+            info = f"Lv{t.lv} 产金:{income}/{t.fi:.2f}s {phase}"
             color = (255, 230, 130)
         else:
             info = f"Lv{t.lv} 射程:{int(t.rg)} 伤害:{t.dm} 间隔:{t.fi:.2f}s"
