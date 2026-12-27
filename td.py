@@ -15,8 +15,8 @@ screen = pygame.display.set_mode((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
-VERSION = "v1.5.1"
-ANNOUNCEMENT = "快捷键更新：Command+数字选炮塔，Option+数字派怪。"
+VERSION = "v1.5.2"
+ANNOUNCEMENT = "鼠标仅在双人对抗中锁定；其他模式保持自由。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -459,7 +459,13 @@ def start_game():
     global game_started
     reset()
     game_started = True
-    pygame.mouse.set_visible(False)
+
+def sync_mouse_capture():
+    active = game_started and game_mode == "pvp" and not paused and not over and not win
+    if pygame.event.get_grab() != active:
+        pygame.event.set_grab(active)
+    if pygame.mouse.get_visible() == active:
+        pygame.mouse.set_visible(not active)
 
 def heal_enemies(dt):
     for healer in E:
@@ -1203,10 +1209,10 @@ while run:
                             cursor_c, cursor_r = c, r
                             try_place(c, r)
             elif ev.button == 3: sel = None
-    want_visible = (not game_started) or paused or over or win
-    if pygame.mouse.get_visible() != want_visible:
-        pygame.mouse.set_visible(want_visible)
+    sync_mouse_capture()
     if game_started and not over and not win and not paused: update(dt)
     draw()
     pygame.display.flip()
+pygame.event.set_grab(False)
+pygame.mouse.set_visible(True)
 pygame.quit(); sys.exit()

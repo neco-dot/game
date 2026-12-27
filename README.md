@@ -8,6 +8,8 @@
 
 Mac 快捷键：`Command + 1–7` 选择炮塔，`Option + 1–4` 在对抗模式派出不同怪物。双人模式中 Option 快捷键为 P1 派怪，P2 可使用 HUD 按钮。
 
+鼠标只会在 Python 版正在进行的本地双人对抗中锁定；其他模式鼠标保持可见且不锁定。HTML 版不锁定鼠标。
+
 ## Python 版
 
 需要 Python 3 和 pygame：
