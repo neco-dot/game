@@ -15,8 +15,8 @@ screen = pygame.display.set_mode((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
-VERSION = "v1.6.0"
-ANNOUNCEMENT = "对抗数值重平衡，新增炮塔拆除和投入返还。"
+VERSION = "v1.6.1"
+ANNOUNCEMENT = "修正双人对抗双方炮塔的敌我识别。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -309,6 +309,14 @@ class Tower:
         s.income = cfg.get("income", 0)
         s.gold_timer = s.fi if s.is_gold else 0.
 
+def can_tower_attack(tower_faction, enemy_faction):
+    if game_mode == "pvp":
+        return tower_faction != enemy_faction
+    if game_mode == "versus":
+        return ((tower_faction == "player" and enemy_faction == "enemy")
+                or (tower_faction == "ai" and enemy_faction == "player"))
+    return True
+
 class Bullet:
     def __init__(s, x, y, t, dm, special=None, splash_radius=60,
                  tower_type=None, slow_factor=0.5, slow_duration=1.5, faction="player"):
@@ -329,7 +337,8 @@ class Bullet:
             r2 = s.splash_radius * s.splash_radius
             for e in E:
                 dx, dy = e.x - s.t.x, e.y - s.t.y
-                if e.ok and dx * dx + dy * dy <= r2:
+                if (e.ok and can_tower_attack(s.faction, e.faction)
+                        and dx * dx + dy * dy <= r2):
                     damage(e, s.dm, s.tower_type, s.faction)
         elif s.special == "slow":
             damage(s.t, s.dm, s.tower_type, s.faction)
@@ -425,15 +434,11 @@ def target(t):
     if t.is_gold: return None
     best, bp = None, -1
     r2 = t.rg * t.rg
-    vs = game_mode in COMPETITIVE_MODES
-    is_player = t.faction == "player"
-    is_ai = t.faction == "ai"
     prio_healer = t.targetPriority == "healer"
     for e in E:
         if not e.ok: continue
-        if vs:
-            if is_player and e.faction != "enemy": continue
-            if is_ai and e.faction != "player": continue
+        if game_mode in COMPETITIVE_MODES and not can_tower_attack(t.faction, e.faction):
+            continue
         dx, dy = e.x - t.x, e.y - t.y
         if dx * dx + dy * dy > r2: continue
         prio = PRIO_HEALER if (prio_healer and e.typ == "healer") else 0

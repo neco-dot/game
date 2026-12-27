@@ -26,8 +26,8 @@
 
   const W = 1280, H = 720, HUD = 205, CELL = 64;
   const COLS = Math.floor(W / CELL), ROWS = Math.floor((H - HUD) / CELL);
-  const VERSION = "v1.6.0";
-  const ANNOUNCEMENT = "对抗数值重平衡，新增炮塔拆除和投入返还。";
+  const VERSION = "v1.6.1";
+  const ANNOUNCEMENT = "修正双人对抗双方炮塔的敌我识别。";
   const COMPETITIVE_MODES = new Set(["versus", "pvp"]);
   const FIGHT_RANGE = 48, FIGHT_DAMAGE = 10, FIGHT_INTERVAL = 1;
   const COMPETITIVE_HP_MULTIPLIER = 2;
@@ -347,6 +347,15 @@
     };
   }
 
+  function canTowerAttack(towerFaction, enemyFaction) {
+    if (state.mode === "pvp") return towerFaction !== enemyFaction;
+    if (state.mode === "versus") {
+      return (towerFaction === "player" && enemyFaction === "enemy")
+        || (towerFaction === "ai" && enemyFaction === "player");
+    }
+    return true;
+  }
+
   function damage(enemy, amount, sourceType, sourceFaction) {
     const multiplier = TOWERS[sourceType]?.bonus?.[enemy.type] ?? 1;
     if (sourceType && COMPETITIVE_MODES.has(state.mode)) {
@@ -367,10 +376,7 @@
     const vs = COMPETITIVE_MODES.has(state.mode);
     for (const enemy of state.enemies) {
       if (!enemy.alive) continue;
-      if (vs) {
-        if (tower.faction === "player" && enemy.faction !== "enemy") continue;
-        if (tower.faction === "ai" && enemy.faction !== "player") continue;
-      }
+      if (vs && !canTowerAttack(tower.faction, enemy.faction)) continue;
       const dx = enemy.x - tower.x, dy = enemy.y - tower.y;
       if (dx * dx + dy * dy > range2) continue;
       const priority = tower.targetPriority === "healer" && enemy.type === "healer" ? PRIO_HEALER : 0;
@@ -437,7 +443,10 @@
       const radius2 = bullet.splash * bullet.splash;
       for (const enemy of state.enemies) {
         const dx = enemy.x - bullet.target.x, dy = enemy.y - bullet.target.y;
-        if (enemy.alive && dx * dx + dy * dy <= radius2) damage(enemy, bullet.damage, bullet.towerType, bullet.faction);
+        if (enemy.alive && canTowerAttack(bullet.faction, enemy.faction)
+            && dx * dx + dy * dy <= radius2) {
+          damage(enemy, bullet.damage, bullet.towerType, bullet.faction);
+        }
       }
     } else {
       if (bullet.target.alive) {
