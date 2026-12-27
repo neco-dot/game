@@ -15,8 +15,8 @@ screen = pygame.display.set_mode((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
-VERSION = "v1.5.0"
-ANNOUNCEMENT = "新增本地双人对抗与怪物近战；炮塔和派怪按钮已缩小。"
+VERSION = "v1.5.1"
+ANNOUNCEMENT = "快捷键更新：Command+数字选炮塔，Option+数字派怪。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -179,8 +179,14 @@ FIGHT_INTERVAL = 1.0
 SPAWN_ORDER = ["normal", "fast", "tank", "swarm"]
 SPAWN_COST = {"normal": 30, "fast": 50, "tank": 100, "swarm": 40}
 SPAWN_NAME = {"normal": "普通", "fast": "快速", "tank": "重型", "swarm": "蜂群"}
-SPAWN_KEYS = {pygame.K_7: "normal", pygame.K_8: "fast",
-              pygame.K_9: "tank", pygame.K_0: "swarm"}
+NUMBER_KEYS = {
+    **{pygame.K_1 + i: i for i in range(7)},
+    **{pygame.K_KP1 + i: i for i in range(7)},
+}
+SPAWN_NUMBER_KEYS = {
+    **{pygame.K_1 + i: i for i in range(len(SPAWN_ORDER))},
+    **{pygame.K_KP1 + i: i for i in range(len(SPAWN_ORDER))},
+}
 
 DIFFICULTIES = [
     {"name": "简单", "hp": 0.8, "speed": 0.9, "reward": 1.2, "lives": 25, "gold": 360, "spawn": 0.85, "ai": 2.5},
@@ -858,8 +864,8 @@ def draw_menu():
     screen.blit(label, (START_BTN.centerx - label.get_width() // 2, START_BTN.centery - label.get_height() // 2))
 
     for i, text in enumerate([
-        "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中  1-6 切炮塔",
-        "U 升级  X 取消  N 下一波  P 暂停  R 重开  M 菜单  ESC 退出  G 金币塔",
+        "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中",
+        "Command+1-7 选炮塔 · Option+1-4 派怪(对抗) · U 升级 · P 暂停 · R 重开 · M 菜单",
         "双人对抗: P1 WASD+Enter，P2 IJKL+U；底部按钮选塔/派怪，怪物可近战互殴",
     ]):
         t = render_text(sf, text, (170, 180, 195))
@@ -1096,6 +1102,12 @@ while run:
                 paused = not paused
             elif paused or over or win:
                 pass
+            elif ev.key in NUMBER_KEYS and ev.mod & pygame.KMOD_META:
+                build_type = TOWER_ORDER[NUMBER_KEYS[ev.key]]
+                sel = None; sel2 = None
+            elif (ev.key in SPAWN_NUMBER_KEYS and ev.mod & pygame.KMOD_ALT
+                  and game_mode in COMPETITIVE_MODES):
+                player_spawn_enemy(SPAWN_ORDER[SPAWN_NUMBER_KEYS[ev.key]])
             elif game_mode == "pvp":
                 if ev.key == pygame.K_w: cursor_r = max(0, cursor_r - 1)
                 elif ev.key == pygame.K_s: cursor_r = min(ROWS - 1, cursor_r + 1)
@@ -1113,8 +1125,6 @@ while run:
                     sel = None; sel2 = None
                 elif ev.key == pygame.K_g:
                     build_type = "gold"; sel = None; sel2 = None
-                elif pygame.K_1 <= ev.key <= pygame.K_6:
-                    build_type = TOWER_ORDER[ev.key - pygame.K_1]; sel = None; sel2 = None
             else:
                 if ev.key in (pygame.K_UP, pygame.K_w): cursor_r = max(0, cursor_r - 1)
                 elif ev.key in (pygame.K_DOWN, pygame.K_s): cursor_r = min(ROWS - 1, cursor_r + 1)
@@ -1130,10 +1140,6 @@ while run:
                     build_type = "gold"; sel = None
                 elif ev.key == pygame.K_n and not wa and (game_mode == "endless" or wave < MAXW):
                     wd = 0.
-                elif pygame.K_1 <= ev.key <= pygame.K_6:
-                    build_type = TOWER_ORDER[ev.key - pygame.K_1]; sel = None
-                elif game_mode == "versus" and ev.key in SPAWN_KEYS:
-                    player_spawn_enemy(SPAWN_KEYS[ev.key])
         elif ev.type == pygame.MOUSEMOTION:
             if game_started and game_mode != "pvp" and not paused and not over and not win:
                 mx, my = ev.pos

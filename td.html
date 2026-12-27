@@ -26,8 +26,8 @@
 
   const W = 1280, H = 720, HUD = 205, CELL = 64;
   const COLS = Math.floor(W / CELL), ROWS = Math.floor((H - HUD) / CELL);
-  const VERSION = "v1.5.0";
-  const ANNOUNCEMENT = "新增本地双人对抗与怪物近战；炮塔和派怪按钮已缩小。";
+  const VERSION = "v1.5.1";
+  const ANNOUNCEMENT = "快捷键更新：Command+数字选炮塔，Option+数字派怪。";
   const COMPETITIVE_MODES = new Set(["versus", "pvp"]);
   const FIGHT_RANGE = 48, FIGHT_DAMAGE = 10, FIGHT_INTERVAL = 1;
   const canvas = document.getElementById("game");
@@ -959,8 +959,10 @@
     button(buttons.mode.pvp, "双人对抗", state.mode === "pvp" ? "#8a3a3a" : "#303b49", state.mode === "pvp");
     text("狙击克治疗/装甲 · 速射克蜂群 · 溅射/重炮打密集 · 减速克快怪 · 金币塔自动产金", W / 2, 478, 14, "#b8c5bb", "center");
     button(buttons.start, "开始游戏", "#438f62", false, 23);
-    text("鼠标/方向键移动光标 · 点击或 Enter 建造/选中 · U 升级 · P 暂停", W / 2, 600, 15, "#b0babb", "center");
-    text("双人：P1 WASD+Enter，P2 IJKL+U；底部按钮派怪/升级 · N 下一波 · X 取消", W / 2, 630, 15, "#8f9b9e", "center");
+    text("Command+1-7 选炮塔 · Option+1-4 派怪(对抗) · 点击或 Enter 建造/选中 · U 升级",
+      W / 2, 600, 15, "#b0babb", "center");
+    text("双人：P1 WASD+Enter，P2 IJKL+U；底部按钮派怪/升级 · N 下一波 · X 取消",
+      W / 2, 630, 15, "#8f9b9e", "center");
     roundedRect(170, 656, 940, 44, 8, "#1a2822", "#ffffff20");
     text(`公告  ${ANNOUNCEMENT}`, W / 2, 678, 14, "#d7e2d9", "center");
   }
@@ -1328,6 +1330,20 @@
     if (key === "r") { startGame(); return; }
     if (key === "p" && !state.over && !state.won) { state.paused = !state.paused; return; }
     if (state.paused || state.over || state.won) return;
+    const numberKey = /^(?:Digit|Numpad)([1-7])$/.exec(event.code);
+    if (numberKey && event.metaKey) {
+      event.preventDefault();
+      state.buildType = TOWER_ORDER[Number(numberKey[1]) - 1];
+      state.selectedTower = null;
+      state.selectedTower2 = null;
+      return;
+    }
+    if (numberKey && Number(numberKey[1]) <= SPAWN_ORDER.length
+        && event.altKey && COMPETITIVE_MODES.has(state.mode)) {
+      event.preventDefault();
+      playerSpawnEnemy(SPAWN_ORDER[Number(numberKey[1]) - 1]);
+      return;
+    }
     if (state.mode === "pvp") {
       if (key === "w") state.cursor.r = Math.max(0, state.cursor.r - 1);
       else if (key === "s") state.cursor.r = Math.min(ROWS - 1, state.cursor.r + 1);
@@ -1340,10 +1356,7 @@
       else if (key === "enter") placeOrSelect(state.cursor.c, state.cursor.r, "player");
       else if (key === "u") placeOrSelect(state.cursor2.c, state.cursor2.r, "ai");
       else if (key === "x") { state.selectedTower = null; state.selectedTower2 = null; }
-      else if (/^[1-6]$/.test(key)) {
-        state.buildType = TOWER_ORDER[Number(key) - 1];
-        state.selectedTower = null; state.selectedTower2 = null;
-      } else if (key === "g") {
+      else if (key === "g") {
         state.buildType = "gold";
         state.selectedTower = null; state.selectedTower2 = null;
       }
@@ -1357,15 +1370,9 @@
     else if (key === "u") upgradeSelected();
     else if (key === "x") state.selectedTower = null;
     else if (key === "n" && !state.waveActive && (state.mode === "endless" || state.wave < MAX_WAVES)) state.nextWave = 0;
-    else if (/^[1-6]$/.test(key)) {
-      state.buildType = TOWER_ORDER[Number(key) - 1];
-      state.selectedTower = null;
-    } else if (key === "g") {
+    else if (key === "g") {
       state.buildType = "gold";
       state.selectedTower = null;
-    } else if (state.mode === "versus" && /^[7890]$/.test(key)) {
-      const i = "7890".indexOf(key);
-      if (i < SPAWN_ORDER.length) playerSpawnEnemy(SPAWN_ORDER[i]);
     }
   });
 
