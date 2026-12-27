@@ -26,10 +26,16 @@
 
   const W = 1280, H = 720, HUD = 205, CELL = 64;
   const COLS = Math.floor(W / CELL), ROWS = Math.floor((H - HUD) / CELL);
-  const VERSION = "v1.5.2";
-  const ANNOUNCEMENT = "鼠标仅在双人对抗中锁定；其他模式保持自由。";
+  const VERSION = "v1.6.0";
+  const ANNOUNCEMENT = "对抗数值重平衡，新增炮塔拆除和投入返还。";
   const COMPETITIVE_MODES = new Set(["versus", "pvp"]);
   const FIGHT_RANGE = 48, FIGHT_DAMAGE = 10, FIGHT_INTERVAL = 1;
+  const COMPETITIVE_HP_MULTIPLIER = 2;
+  const COMPETITIVE_TOWER_DAMAGE_MULTIPLIER = 0.45;
+  const MAX_COMPETITIVE_ATTACK_TOWERS = 4;
+  const MAX_COMPETITIVE_GOLD_TOWERS = 1;
+  const MAX_COMPETITIVE_TOWER_LEVEL = 3;
+  const DEMOLISH_REFUND_RATIO = 0.5;
   const canvas = document.getElementById("game");
   const ctx = canvas.getContext("2d");
   const clock = { last: 0 };
@@ -172,7 +178,8 @@
     restart: { x: W / 2 - 220, y: H / 2 + 75, w: 200, h: 48 },
     menu: { x: W / 2 + 20, y: H / 2 + 75, w: 200, h: 48 },
     pauseMenu: { x: W / 2 - 100, y: H / 2 + 72, w: 200, h: 48 },
-    upgrade: { x: 1050, y: H - HUD, w: 218, h: 100 },
+    upgrade: { x: 1050, y: H - HUD, w: 100, h: 100 },
+    demolish: { x: 1155, y: H - HUD, w: 113, h: 100 },
     pause: { x: 1096, y: H - 100, w: 172, h: 100 },
     build: TOWER_ORDER.map((_, i) => ({ x: 12 + i * 148, y: H - 100, w: 140, h: 100 })),
     compactBuild: TOWER_ORDER.map((_, i) => ({ x: 12 + i * 110, y: H - 105, w: 104, h: 52 })),
@@ -181,7 +188,10 @@
     spawnP2: SPAWN_ORDER.map((_, i) => ({ x: 652 + i * 156, y: H - HUD + 34, w: 148, h: 34 })),
     upgradeP1: { x: 786, y: H - 105, w: 96, h: 52 },
     upgradeP2: { x: 890, y: H - 105, w: 96, h: 52 },
-    compactPause: { x: 1096, y: H - 105, w: 172, h: 52 }
+    demolishCompetitive: { x: 986, y: H - 105, w: 100, h: 52 },
+    demolishP1: { x: 986, y: H - 105, w: 84, h: 52 },
+    demolishP2: { x: 1076, y: H - 105, w: 84, h: 52 },
+    compactPause: { x: 1168, y: H - 105, w: 100, h: 52 }
   };
 
   // ---------- 状态 ----------
@@ -317,7 +327,8 @@
     const diff = DIFFICULTIES[state.difficulty];
     const competitive = COMPETITIVE_MODES.has(state.mode);
     const scale = competitive ? 1 : Math.min(1 + (state.wave - 1) * 0.15, 4);
-    const maxHp = Math.max(1, Math.floor(def.hp * scale * diff.hp));
+    const hpMultiplier = competitive ? COMPETITIVE_HP_MULTIPLIER : 1;
+    const maxHp = Math.max(1, Math.floor(def.hp * scale * diff.hp * hpMultiplier));
     const startIdx = direction === 1 ? 0 : PATH.length - 1;
     const nextSeg = direction === 1 ? 1 : PATH.length - 2;
     return {
@@ -338,6 +349,9 @@
 
   function damage(enemy, amount, sourceType, sourceFaction) {
     const multiplier = TOWERS[sourceType]?.bonus?.[enemy.type] ?? 1;
+    if (sourceType && COMPETITIVE_MODES.has(state.mode)) {
+      amount *= COMPETITIVE_TOWER_DAMAGE_MULTIPLIER;
+    }
     enemy.hp -= amount * multiplier * (1 - enemy.armor);
     if (enemy.hp <= 0) {
       enemy.alive = false;
@@ -443,6 +457,7 @@
     state.towers.push({
       c, r, type: typ, faction,
       x: (c + 0.5) * CELL, y: (r + 0.5) * CELL,
+      invested: def.cost,
       range: def.range, damage: def.damage, interval: def.interval,
       cooldown: 0, angle: 0, level: 1, special: def.special || null,
       splash: def.splash || 60,
@@ -546,6 +561,7 @@
 
   function aiPlaceTower(typ) {
     if (!typ) typ = aiChooseTowerType();
+    if (competitiveTowerLimitReached(typ, "ai")) return false;
     const cost = TOWERS[typ].cost;
     if (state.aiGold < cost) return false;
     const pos = aiChoosePosition(typ);
@@ -573,9 +589,9 @@
     let bestScore = -1;
     for (const t of state.towers) {
       if (t.faction !== "ai") continue;
-      const cst = 50 * t.level;
+      if (COMPETITIVE_MODES.has(state.mode) && t.level >= MAX_COMPETITIVE_TOWER_LEVEL) continue;
+      const cst = towerUpgradeCost(t);
       if (state.aiGold < cst) continue;
-      if (t.isGold && t.level >= 3) continue;
       const cov = t.range > 0 ? roadCoverage(t.c, t.r, t.range) : 100;
       const score = cov / (t.level + 0.5);
       if (score > bestScore) {
@@ -584,8 +600,9 @@
       }
     }
     if (!best) return false;
-    const cst = 50 * best.level;
+    const cst = towerUpgradeCost(best);
     state.aiGold -= cst;
+    best.invested += cst;
     applyTowerUpgrade(best);
     return true;
   }
@@ -604,7 +621,7 @@
     const playerEnemies = state.enemies.filter(e => e.alive && e.faction === "player");
 
     // 1. 紧急防守
-    if (playerEnemies.length >= 2 && nAttack < 6) {
+    if (playerEnemies.length >= 2 && nAttack < MAX_COMPETITIVE_ATTACK_TOWERS) {
       const typ = aiChooseTowerType();
       if (state.aiGold >= TOWERS[typ].cost) {
         if (aiPlaceTower(typ)) return;
@@ -612,7 +629,8 @@
     }
 
     // 2. 金币塔
-    if (cfg.allowGold && nGold < cfg.maxGold && nAttack >= 2 && state.aiGold >= 150) {
+    if (cfg.allowGold && nGold < Math.min(cfg.maxGold, MAX_COMPETITIVE_GOLD_TOWERS)
+        && nAttack >= 2 && state.aiGold >= 150) {
       if (aiPlaceTower("gold")) return;
     }
 
@@ -622,7 +640,7 @@
     }
 
     // 4. 常规放塔
-    if (nAttack < 8 && state.aiGold >= 50) {
+    if (nAttack < MAX_COMPETITIVE_ATTACK_TOWERS && state.aiGold >= 50) {
       const typ = aiChooseTowerType();
       const cost = TOWERS[typ].cost;
       if (state.aiGold >= cost) {
@@ -832,6 +850,17 @@
   function cellAt(x, y) {
     return { c: Math.floor(x / CELL), r: Math.floor(y / CELL) };
   }
+  function competitiveTowerLimitReached(type, faction) {
+    if (!COMPETITIVE_MODES.has(state.mode)) return false;
+    const owned = state.towers.filter(tower => tower.faction === faction);
+    if (TOWERS[type].isGold) return owned.filter(tower => tower.isGold).length >= MAX_COMPETITIVE_GOLD_TOWERS;
+    return owned.filter(tower => !tower.isGold).length >= MAX_COMPETITIVE_ATTACK_TOWERS;
+  }
+
+  function towerUpgradeCost(tower) {
+    return (COMPETITIVE_MODES.has(state.mode) ? 100 : 50) * tower.level;
+  }
+
   function placeOrSelect(c, r, faction = "player") {
     if (c < 0 || c >= COLS || r < 0 || r >= ROWS) return;
     const selectedKey = faction === "ai" ? "selectedTower2" : "selectedTower";
@@ -857,6 +886,10 @@
     }
     const def = TOWERS[state.buildType];
     const wallet = faction === "ai" ? "aiGold" : "gold";
+    if (competitiveTowerLimitReached(state.buildType, faction)) {
+      setSelected(null);
+      return;
+    }
     if (state[wallet] < def.cost) {
       setSelected(null);
       return;
@@ -902,12 +935,26 @@
   function upgradeSelected(tower = state.selectedTower) {
     if (!tower) return;
     if (state.mode === "versus" && tower.faction === "ai") return;
-    const cost = 50 * tower.level;
+    if (COMPETITIVE_MODES.has(state.mode) && tower.level >= MAX_COMPETITIVE_TOWER_LEVEL) return;
+    const cost = towerUpgradeCost(tower);
     const wallet = tower.faction === "ai" ? "aiGold" : "gold";
     if (state[wallet] < cost) return;
     state[wallet] -= cost;
+    tower.invested += cost;
     applyTowerUpgrade(tower);
     tone(600, 0.15);
+  }
+
+  function demolishTower(tower) {
+    if (!tower || !state.towers.includes(tower)) return false;
+    if (tower.faction === "ai" && state.mode !== "pvp") return false;
+    const wallet = tower.faction === "ai" ? "aiGold" : "gold";
+    state[wallet] += Math.floor(tower.invested * DEMOLISH_REFUND_RATIO);
+    state.towers = state.towers.filter(item => item !== tower);
+    if (state.selectedTower === tower) state.selectedTower = null;
+    if (state.selectedTower2 === tower) state.selectedTower2 = null;
+    tone(500, 0.08);
+    return true;
   }
 
   // ---------- 绘制工具 ----------
@@ -959,7 +1006,7 @@
     button(buttons.mode.pvp, "双人对抗", state.mode === "pvp" ? "#8a3a3a" : "#303b49", state.mode === "pvp");
     text("狙击克治疗/装甲 · 速射克蜂群 · 溅射/重炮打密集 · 减速克快怪 · 金币塔自动产金", W / 2, 478, 14, "#b8c5bb", "center");
     button(buttons.start, "开始游戏", "#438f62", false, 23);
-    text("Command+1-7 选炮塔 · Option+1-4 派怪(对抗) · 点击或 Enter 建造/选中 · U 升级",
+    text("Command+1-7 选炮塔 · Option+1-4 派怪 · 点击/Enter 建造 · Backspace 拆塔并返还 50%",
       W / 2, 600, 15, "#b0babb", "center");
     text("双人：P1 WASD+Enter，P2 IJKL+U；底部按钮派怪/升级 · N 下一波 · X 取消",
       W / 2, 630, 15, "#8f9b9e", "center");
@@ -1086,6 +1133,8 @@
       text(`${opponent}金币: ${state.aiGold}`, 340, y, 19, "#ffb450");
       text(`${opponent}生命: ${state.aiLives}`, 560, y, 19, "#ff6464");
       text(`${DIFFICULTIES[state.difficulty].name} · ${state.mode === "pvp" ? "双人对抗" : "对抗 AI"}`, 780, y + 1, 14, "#d0d0d0");
+      text(`塔 ${state.towers.filter(tower => tower.faction === "player" && !tower.isGold).length}/${MAX_COMPETITIVE_ATTACK_TOWERS}`,
+        940, y + 1, 13, "#c8c8c8");
       text(`剩余敌人: ${state.enemies.length}`, 1080, y + 1, 14, "#c8c8c8");
       const groups = state.mode === "pvp"
         ? [[buttons.spawnP1, "player", "P1"], [buttons.spawnP2, "ai", "P2"]]
@@ -1119,7 +1168,7 @@
     button(competitive ? buttons.compactPause : buttons.pause, state.paused ? "继续" : "暂停",
       state.paused ? "#548d63" : "#48515a", false, 18);
 
-    function drawSelection(tower, infoX, upgradeButton, wallet, label) {
+    function drawSelection(tower, infoX, upgradeButton, demolishButton, wallet, label) {
       if (!tower) return;
       if (tower.isGold) {
         text(`${label} Lv${tower.level} 产能:${tower.income * tower.level}/${tower.interval.toFixed(2)}s`,
@@ -1128,15 +1177,20 @@
         text(`${label} Lv${tower.level} 射程:${Math.round(tower.range)} 伤害:${tower.damage} 间隔:${tower.interval.toFixed(2)}s`,
           infoX, competitive ? H - 120 : y + 54, 13, "#c8ffc8");
       }
-      const cost = 50 * tower.level;
-      button(upgradeButton, `${label}升级 ${cost}`, wallet >= cost ? "#50c864" : "#787878", false, competitive ? 12 : 18);
+      const cost = towerUpgradeCost(tower);
+      const maxed = competitive && tower.level >= MAX_COMPETITIVE_TOWER_LEVEL;
+      button(upgradeButton, maxed ? `${label}满级` : `${label}升级 ${cost}`,
+        wallet >= cost && !maxed ? "#50c864" : "#787878", false, competitive ? 12 : 18);
+      const refund = Math.floor(tower.invested * DEMOLISH_REFUND_RATIO);
+      button(demolishButton, `拆除 +${refund}`, "#9a503b", false, competitive ? 11 : 15);
     }
     if (state.mode === "pvp") {
-      drawSelection(state.selectedTower, 12, buttons.upgradeP1, state.gold, "P1");
-      drawSelection(state.selectedTower2, 390, buttons.upgradeP2, state.aiGold, "P2");
+      drawSelection(state.selectedTower, 12, buttons.upgradeP1, buttons.demolishP1, state.gold, "P1");
+      drawSelection(state.selectedTower2, 390, buttons.upgradeP2, buttons.demolishP2, state.aiGold, "P2");
     } else if (state.selectedTower) {
       drawSelection(state.selectedTower, competitive ? 800 : 580,
-        competitive ? buttons.upgradeP1 : buttons.upgrade, state.gold, "");
+        competitive ? buttons.upgradeP1 : buttons.upgrade,
+        competitive ? buttons.demolishCompetitive : buttons.demolish, state.gold, "");
     }
   }
 
@@ -1276,9 +1330,14 @@
       if (state.mode === "pvp") {
         if (state.selectedTower && inside(point, buttons.upgradeP1)) upgradeSelected(state.selectedTower);
         else if (state.selectedTower2 && inside(point, buttons.upgradeP2)) upgradeSelected(state.selectedTower2);
+        else if (state.selectedTower && inside(point, buttons.demolishP1)) demolishTower(state.selectedTower);
+        else if (state.selectedTower2 && inside(point, buttons.demolishP2)) demolishTower(state.selectedTower2);
       } else if (state.selectedTower && inside(point,
         state.mode === "versus" ? buttons.upgradeP1 : buttons.upgrade)) {
         upgradeSelected();
+      } else if (state.selectedTower && inside(point,
+        state.mode === "versus" ? buttons.demolishCompetitive : buttons.demolish)) {
+        demolishTower(state.selectedTower);
       }
       return;
     }
@@ -1330,6 +1389,11 @@
     if (key === "r") { startGame(); return; }
     if (key === "p" && !state.over && !state.won) { state.paused = !state.paused; return; }
     if (state.paused || state.over || state.won) return;
+    if (key === "backspace" || key === "delete") {
+      event.preventDefault();
+      demolishTower(state.selectedTower || state.selectedTower2);
+      return;
+    }
     const numberKey = /^(?:Digit|Numpad)([1-7])$/.exec(event.code);
     if (numberKey && event.metaKey) {
       event.preventDefault();

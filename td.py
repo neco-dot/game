@@ -15,8 +15,8 @@ screen = pygame.display.set_mode((VW, VH))
 pygame.mouse.set_visible(True)
 pygame.display.set_caption("塔防 Tower Defense")
 clock = pygame.time.Clock()
-VERSION = "v1.5.2"
-ANNOUNCEMENT = "鼠标仅在双人对抗中锁定；其他模式保持自由。"
+VERSION = "v1.6.0"
+ANNOUNCEMENT = "对抗数值重平衡，新增炮塔拆除和投入返还。"
 
 def F(s):
     for n in ["microsoftyahei","simhei","pingfangsc","pingfang","heiti","stheitimedium","arialunicode"]:
@@ -175,6 +175,12 @@ COMPETITIVE_MODES = {"versus", "pvp"}
 FIGHT_RANGE = 48
 FIGHT_DAMAGE = 10
 FIGHT_INTERVAL = 1.0
+COMPETITIVE_HP_MULTIPLIER = 2.0
+COMPETITIVE_TOWER_DAMAGE_MULTIPLIER = 0.45
+MAX_COMPETITIVE_ATTACK_TOWERS = 4
+MAX_COMPETITIVE_GOLD_TOWERS = 1
+MAX_COMPETITIVE_TOWER_LEVEL = 3
+DEMOLISH_REFUND_RATIO = 0.5
 
 SPAWN_ORDER = ["normal", "fast", "tank", "swarm"]
 SPAWN_COST = {"normal": 30, "fast": 50, "tank": 100, "swarm": 40}
@@ -223,7 +229,8 @@ for di, d in enumerate(DIFFICULTIES):
         HUD_LABEL[(di, mode)] = render_text(sf, f"{d['name']} · {mode_text}", (200, 200, 200))
 
 # 按钮（7 个炮塔按钮紧凑布局）
-UP_BTN = pygame.Rect(1050, VH - HUD + 50, 200, 40)
+UP_BTN = pygame.Rect(1050, VH - HUD + 50, 94, 32)
+DEMOLISH_BTN = pygame.Rect(1150, VH - HUD + 50, 100, 32)
 BUILD_BTNS = [pygame.Rect(12 + i * 148, VH - HUD + 50, 140, 40) for i in range(len(TOWER_ORDER))]
 SPAWN_BTNS = [pygame.Rect(16 + i * 180, VH - HUD + 96, 172, 36) for i in range(len(SPAWN_ORDER))]
 COMPACT_BUILD_BTNS = [pygame.Rect(12 + i * 112, VH - HUD + 50, 106, 32) for i in range(len(TOWER_ORDER))]
@@ -231,6 +238,9 @@ COMPACT_SPAWN_BTNS_P1 = [pygame.Rect(12 + i * 150, VH - 40, 138, 30) for i in ra
 COMPACT_SPAWN_BTNS_P2 = [pygame.Rect(652 + i * 150, VH - 40, 138, 30) for i in range(len(SPAWN_ORDER))]
 UP_BTN_P1 = pygame.Rect(800, VH - HUD + 50, 108, 32)
 UP_BTN_P2 = pygame.Rect(916, VH - HUD + 50, 108, 32)
+DEMOLISH_BTN_VS = pygame.Rect(916, VH - HUD + 50, 108, 32)
+DEMOLISH_BTN_P1 = pygame.Rect(1030, VH - HUD + 50, 90, 32)
+DEMOLISH_BTN_P2 = pygame.Rect(1126, VH - HUD + 50, 90, 32)
 DIFF_BTNS = [pygame.Rect(VW // 2 - 285 + i * 190, 310, 170, 52) for i in range(len(DIFFICULTIES))]
 MODE_BTNS = {mode: pygame.Rect(VW // 2 - 295 + i * 150, 400, 140, 52)
              for i, mode in enumerate(("normal", "endless", "versus", "pvp"))}
@@ -285,6 +295,7 @@ class Tower:
         s.c, s.r, s.typ = c, r, typ
         s.faction = faction
         cfg = TOWER_TYPES[typ]
+        s.invested = cfg["cost"]
         s.x = (c + .5) * CELL; s.y = (r + .5) * CELL
         s.rg = cfg["rg"]; s.dm = cfg["dm"]; s.fi = cfg["fi"]
         s.cd = 0.; s.lv = 1; s.ang = 0.
@@ -331,6 +342,8 @@ class Bullet:
 def damage(enemy, amount, source_type, source_faction):
     bonus = TOWER_TYPES[source_type].get("bonus", {}) if source_type else {}
     mult = bonus.get(enemy.typ, 1)
+    if source_type and game_mode in COMPETITIVE_MODES:
+        amount *= COMPETITIVE_TOWER_DAMAGE_MULTIPLIER
     enemy.hp -= amount * mult * (1 - enemy.armor)
     if enemy.hp <= 0:
         enemy.ok = False
@@ -397,7 +410,7 @@ def start_wave():
 def make_enemy(typ, faction="enemy", direction=1):
     e = Enemy(typ, faction, direction)
     if game_mode in COMPETITIVE_MODES:
-        e.mhp = int(e.mhp * DIFFICULTIES[difficulty_index]["hp"])
+        e.mhp = int(e.mhp * DIFFICULTIES[difficulty_index]["hp"] * COMPETITIVE_HP_MULTIPLIER)
         e.hp = e.mhp
         e.rw = int(e.rw * DIFFICULTIES[difficulty_index]["reward"])
     else:
@@ -504,7 +517,9 @@ def apply_tower_upgrade(t):
 
 def try_upgrade(t):
     global gold, ai_gold
-    cst = 50 * t.lv
+    if game_mode in COMPETITIVE_MODES and t.lv >= MAX_COMPETITIVE_TOWER_LEVEL:
+        return False
+    cst = (100 if game_mode in COMPETITIVE_MODES else 50) * t.lv
     if game_mode == "pvp" and t.faction == "ai":
         if ai_gold < cst: return
         ai_gold -= cst
@@ -512,9 +527,40 @@ def try_upgrade(t):
         if game_mode == "versus" and t.faction == "ai": return
         if gold < cst: return
         gold -= cst
+    t.invested += cst
     t.lv += 1
     apply_tower_upgrade(t)
     play(S_UP)
+    return True
+
+def tower_upgrade_cost(t):
+    return (100 if game_mode in COMPETITIVE_MODES else 50) * t.lv
+
+def try_demolish(t):
+    global gold, ai_gold, sel, sel2
+    if t not in T:
+        return False
+    if t.faction == "ai" and game_mode != "pvp":
+        return False
+    refund = int(t.invested * DEMOLISH_REFUND_RATIO)
+    if t.faction == "ai":
+        ai_gold += refund
+    else:
+        gold += refund
+    T.remove(t)
+    tower_map.pop((t.c, t.r), None)
+    if sel is t: sel = None
+    if sel2 is t: sel2 = None
+    play(S_BUILD)
+    return True
+
+def competitive_tower_limit_reached(typ, faction):
+    if game_mode not in COMPETITIVE_MODES:
+        return False
+    owned = [tower for tower in T if tower.faction == faction]
+    if typ == "gold":
+        return sum(tower.is_gold for tower in owned) >= MAX_COMPETITIVE_GOLD_TOWERS
+    return sum(not tower.is_gold for tower in owned) >= MAX_COMPETITIVE_ATTACK_TOWERS
 
 # ---------- 智能 AI ----------
 def road_coverage(c, r, rg):
@@ -604,6 +650,7 @@ def ai_place_tower(typ=None):
     global ai_gold
     if typ is None:
         typ = ai_choose_tower_type()
+    if competitive_tower_limit_reached(typ, "ai"): return False
     cost = TOWER_TYPES[typ]["cost"]
     if ai_gold < cost: return False
     pos = ai_choose_position(typ)
@@ -636,17 +683,18 @@ def ai_try_upgrade():
     best_score = -1.0
     for t in T:
         if t.faction != "ai": continue
-        cst = 50 * t.lv
+        if game_mode in COMPETITIVE_MODES and t.lv >= MAX_COMPETITIVE_TOWER_LEVEL: continue
+        cst = tower_upgrade_cost(t)
         if ai_gold < cst: continue
-        if t.is_gold and t.lv >= 3: continue
         cov = road_coverage(t.c, t.r, t.rg) if t.rg > 0 else 100
         score = cov / (t.lv + 0.5)
         if score > best_score:
             best_score = score
             best = t
     if best is None: return False
-    cst = 50 * best.lv
+    cst = tower_upgrade_cost(best)
     ai_gold -= cst
+    best.invested += cst
     best.lv += 1
     apply_tower_upgrade(best)
     return True
@@ -666,13 +714,13 @@ def ai_update(dt):
     player_enemies = [e for e in E if e.ok and e.faction == "player"]
 
     # 1. 紧急防守：玩家怪多且 AI 塔少
-    if len(player_enemies) >= 2 and n_attack < 6:
+    if len(player_enemies) >= 2 and n_attack < MAX_COMPETITIVE_ATTACK_TOWERS:
         typ = ai_choose_tower_type()
         if ai_gold >= TOWER_TYPES[typ]["cost"]:
             if ai_place_tower(typ): return
 
     # 2. 金币塔
-    if (cfg["allow_gold"] and n_gold < cfg["max_gold"]
+    if (cfg["allow_gold"] and n_gold < min(cfg["max_gold"], MAX_COMPETITIVE_GOLD_TOWERS)
             and n_attack >= 2 and ai_gold >= 150):
         if ai_place_tower("gold"): return
 
@@ -681,7 +729,7 @@ def ai_update(dt):
         if ai_try_upgrade(): return
 
     # 4. 常规放塔
-    if n_attack < 8 and ai_gold >= 50:
+    if n_attack < MAX_COMPETITIVE_ATTACK_TOWERS and ai_gold >= 50:
         typ = ai_choose_tower_type()
         cost = TOWER_TYPES[typ]["cost"]
         if ai_gold >= cost:
@@ -822,6 +870,8 @@ def try_place(c, r, faction="player"):
             set_selected(None); return
     cost = TOWER_TYPES[build_type]["cost"]
     wallet = ai_gold if faction == "ai" else gold
+    if competitive_tower_limit_reached(build_type, faction):
+        set_selected(None); return
     if wallet >= cost:
         t = Tower(c, r, build_type, faction=faction)
         T.append(t)
@@ -871,7 +921,7 @@ def draw_menu():
 
     for i, text in enumerate([
         "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中",
-        "Command+1-7 选炮塔 · Option+1-4 派怪(对抗) · U 升级 · P 暂停 · R 重开 · M 菜单",
+        "Command+1-7 选炮塔 · Option+1-4 派怪 · U 升级 · Backspace 拆除所选塔(返还一半)",
         "双人对抗: P1 WASD+Enter，P2 IJKL+U；底部按钮选塔/派怪，怪物可近战互殴",
     ]):
         t = render_text(sf, text, (170, 180, 195))
@@ -951,6 +1001,8 @@ def draw_game():
                 (faction == "player" and cc >= COLS // 2)
                 or (faction == "ai" and cc < COLS // 2)):
             pygame.draw.rect(screen, (255, 80, 80), rc, 4)
+        elif competitive_tower_limit_reached(build_type, faction):
+            pygame.draw.rect(screen, (255, 80, 80), rc, 4)
         else:
             cfg = TOWER_TYPES[build_type]
             wallet = ai_gold if faction == "ai" else gold
@@ -974,6 +1026,8 @@ def draw_game():
         screen.blit(tdyn(f, f"{'P2' if game_mode == 'pvp' else 'AI'} 金币: {ai_gold}", (255, 180, 80)), (360, y_info))
         screen.blit(tdyn(f, f"{'P2' if game_mode == 'pvp' else 'AI'} 生命: {ai_lives}", (255, 100, 100)), (560, y_info))
         screen.blit(HUD_LABEL[(difficulty_index, game_mode)], (780, y_info + 4))
+        p1_count = sum(t.faction == "player" and not t.is_gold for t in T)
+        screen.blit(tdyn(sf, f"炮塔 {p1_count}/{MAX_COMPETITIVE_ATTACK_TOWERS}", (200, 200, 200)), (930, y_info + 4))
         screen.blit(tdyn(sf, f"剩余敌人: {len(E) + len(sq)}", (200, 200, 200)), (1080, y_info))
 
         spawn_groups = [
@@ -1008,7 +1062,7 @@ def draw_game():
         txt = BUILD_TXT[typ]
         screen.blit(txt, (btn.centerx - txt.get_width() // 2, btn.centery - txt.get_height() // 2))
 
-    def draw_upgrade(t, button, wallet, info_x):
+    def draw_upgrade(t, button, demolish_button, wallet, info_x):
         if t.is_gold:
             info = f"Lv{t.lv} 产能:{t.income * t.lv}/{t.fi:.2f}s"
             color = (255, 230, 130)
@@ -1016,19 +1070,25 @@ def draw_game():
             info = f"Lv{t.lv} 射程:{int(t.rg)} 伤害:{t.dm} 间隔:{t.fi:.2f}s"
             color = (200, 255, 200)
         screen.blit(tdyn(sf, info, color), (info_x, y_info + 15))
-        cst = 50 * t.lv
-        cl = (80, 200, 100) if wallet >= cst else (120, 120, 120)
+        cst = tower_upgrade_cost(t)
+        maxed = game_mode in COMPETITIVE_MODES and t.lv >= MAX_COMPETITIVE_TOWER_LEVEL
+        cl = (80, 200, 100) if wallet >= cst and not maxed else (120, 120, 120)
         pygame.draw.rect(screen, cl, button, border_radius=6)
-        txt = tdyn(f, f"升级({cst})", (255, 255, 255))
+        txt = tdyn(sf, "满级" if maxed else f"升级 {cst}", (255, 255, 255))
         screen.blit(txt, txt.get_rect(center=button.center))
+        refund = int(t.invested * DEMOLISH_REFUND_RATIO)
+        pygame.draw.rect(screen, (150, 75, 55), demolish_button, border_radius=6)
+        demolish_text = tdyn(sf, f"拆除 +{refund}", (255, 255, 255))
+        screen.blit(demolish_text, demolish_text.get_rect(center=demolish_button.center))
 
     if game_mode == "pvp":
-        if sel: draw_upgrade(sel, UP_BTN_P1, gold, 12)
-        if sel2: draw_upgrade(sel2, UP_BTN_P2, ai_gold, 390)
+        if sel: draw_upgrade(sel, UP_BTN_P1, DEMOLISH_BTN_P1, gold, 12)
+        if sel2: draw_upgrade(sel2, UP_BTN_P2, DEMOLISH_BTN_P2, ai_gold, 390)
     elif sel:
         button = UP_BTN_P1 if game_mode == "versus" else UP_BTN
+        demolish_button = DEMOLISH_BTN_VS if game_mode == "versus" else DEMOLISH_BTN
         info_x = 800 if game_mode == "versus" else 660
-        draw_upgrade(sel, button, gold, info_x)
+        draw_upgrade(sel, button, demolish_button, gold, info_x)
 
     if over or win:
         screen.blit(overlay, (0, 0))
@@ -1108,6 +1168,8 @@ while run:
                 paused = not paused
             elif paused or over or win:
                 pass
+            elif ev.key in (pygame.K_BACKSPACE, pygame.K_DELETE):
+                try_demolish(sel or sel2)
             elif ev.key in NUMBER_KEYS and ev.mod & pygame.KMOD_META:
                 build_type = TOWER_ORDER[NUMBER_KEYS[ev.key]]
                 sel = None; sel2 = None
@@ -1196,9 +1258,17 @@ while run:
                             try_upgrade(sel); hit = True
                         if game_mode == "pvp" and sel2 and UP_BTN_P2.collidepoint(mx, my):
                             try_upgrade(sel2); hit = True
-                        if not hit and sel and (
-                                UP_BTN_P1 if game_mode == "versus" else UP_BTN).collidepoint(mx, my):
-                            try_upgrade(sel)
+                        if game_mode == "pvp" and sel and DEMOLISH_BTN_P1.collidepoint(mx, my):
+                            try_demolish(sel); hit = True
+                        if game_mode == "pvp" and sel2 and DEMOLISH_BTN_P2.collidepoint(mx, my):
+                            try_demolish(sel2); hit = True
+                        if game_mode != "pvp" and sel:
+                            upgrade_button = UP_BTN_P1 if game_mode == "versus" else UP_BTN
+                            demolish_button = DEMOLISH_BTN_VS if game_mode == "versus" else DEMOLISH_BTN
+                            if not hit and upgrade_button.collidepoint(mx, my):
+                                try_upgrade(sel); hit = True
+                            if not hit and demolish_button.collidepoint(mx, my):
+                                try_demolish(sel); hit = True
                 elif 0 <= mx < VW and 0 <= my < VH - HUD:
                     c, r = mx // CELL, my // CELL
                     if 0 <= c < COLS and 0 <= r < ROWS:
