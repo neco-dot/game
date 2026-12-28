@@ -29,7 +29,6 @@
   const VERSION = "v1.6.2";
   const ANNOUNCEMENT = "缩小范围攻击半径，降低速射频率，金币塔按战况调整产金。";
   const COMPETITIVE_MODES = new Set(["versus", "pvp"]);
-  const TOUCH_LAYOUT = window.matchMedia("(pointer: coarse)").matches || navigator.maxTouchPoints > 0;
   const FIGHT_RANGE = 48, FIGHT_DAMAGE = 10, FIGHT_INTERVAL = 1;
   const COMPETITIVE_HP_MULTIPLIER = 2;
   const COMPETITIVE_TOWER_DAMAGE_MULTIPLIER = 0.45;
@@ -194,7 +193,7 @@
     demolishP2: { x: 1076, y: H - 105, w: 84, h: 52 },
     compactPause: { x: 1168, y: H - 105, w: 100, h: 52 }
   };
-  const touchPvpButtons = {
+  const pvpButtons = {
     spawnP1: SPAWN_ORDER.map((_, i) => ({ x: 12 + i * 156, y: H - HUD + 50, w: 148, h: 32 })),
     spawnP2: SPAWN_ORDER.map((_, i) => ({ x: 652 + i * 156, y: H - HUD + 50, w: 148, h: 32 })),
     buildP1: TOWER_ORDER.map((_, i) => ({ x: 32 + i * 84, y: H - HUD + 83, w: 80, h: 40 })),
@@ -1093,7 +1092,7 @@ function combatActive() {
     button(buttons.start, "开始游戏", "#438f62", false, 23);
     text("Command+1-7 选炮塔 · Option+1-4 派怪 · 点击/Enter 建造 · Backspace 拆塔并返还 50% · F 全屏",
       W / 2, 600, 15, "#b0babb", "center");
-    text("双人：P1 WASD+Enter/1-7选塔，P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部按钮派怪/升级",
+    text("双人：P1 WASD+Enter/1-7选塔，P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部各自选塔/派怪/升级",
       W / 2, 630, 15, "#8f9b9e", "center");
     roundedRect(170, 656, 940, 44, 8, "#1a2822", "#ffffff20");
     text(`公告  ${ANNOUNCEMENT}`, W / 2, 678, 14, "#d7e2d9", "center");
@@ -1206,14 +1205,15 @@ function combatActive() {
   function drawHud() {
     ctx.fillStyle = "#1e1e2a";
     ctx.fillRect(0, H - HUD, W, HUD);
-    const touchPvp = state.mode === "pvp" && TOUCH_LAYOUT;
-    if (touchPvp) {
+    const pvpLayout = state.mode === "pvp";
+    if (pvpLayout) {
+      const controlsY = H - HUD + 50;
       ctx.fillStyle = "rgba(255, 224, 102, 0.9)";
-      ctx.fillRect(W / 2 - 2, H - HUD, 4, HUD);
+      ctx.fillRect(W / 2 - 2, controlsY, 4, H - controlsY);
       ctx.fillStyle = "rgba(80, 160, 240, 0.08)";
-      ctx.fillRect(0, H - HUD, W / 2 - 2, HUD);
+      ctx.fillRect(0, controlsY, W / 2 - 2, H - controlsY);
       ctx.fillStyle = "rgba(255, 140, 100, 0.08)";
-      ctx.fillRect(W / 2 + 2, H - HUD, W / 2 - 2, HUD);
+      ctx.fillRect(W / 2 + 2, controlsY, W / 2 - 2, H - controlsY);
     }
     ctx.strokeStyle = "#505064";
     ctx.lineWidth = 2;
@@ -1232,8 +1232,8 @@ function combatActive() {
         940, y + 1, 13, "#c8c8c8");
       text(`剩余敌人: ${state.enemies.length}`, 1080, y + 1, 14, "#c8c8c8");
       const groups = state.mode === "pvp"
-        ? [[touchPvp ? touchPvpButtons.spawnP1 : buttons.spawnP1, "player", "P1"],
-          [touchPvp ? touchPvpButtons.spawnP2 : buttons.spawnP2, "ai", "P2"]]
+        ? [[pvpButtons.spawnP1, "player", "P1"],
+          [pvpButtons.spawnP2, "ai", "P2"]]
         : [[buttons.compactSpawn, "player", ""]];
       groups.forEach(([spawnButtons, faction, prefix]) => {
         spawnButtons.forEach((rect, i) => {
@@ -1256,19 +1256,19 @@ function combatActive() {
       text(`剩余敌人: ${state.enemies.length + state.queue.length}`, 760, y + 1, 14, "#c8c8c8");
     }
 
-    if (touchPvp) {
-      text("P1", 16, touchPvpButtons.buildP1[0].y + 20, 12, "#96dcff", "left", 700);
-      text("P2", W / 2 + 16, touchPvpButtons.buildP2[0].y + 20, 12, "#ffaaaa", "left", 700);
+    if (pvpLayout) {
+      text("P1", 16, pvpButtons.buildP1[0].y + 20, 12, "#96dcff", "left", 700);
+      text("P2", W / 2 + 16, pvpButtons.buildP2[0].y + 20, 12, "#ffaaaa", "left", 700);
       TOWER_ORDER.forEach((type, i) => {
         const def = TOWERS[type];
-        const p1Button = touchPvpButtons.buildP1[i];
-        const p2Button = touchPvpButtons.buildP2[i];
+        const p1Button = pvpButtons.buildP1[i];
+        const p2Button = pvpButtons.buildP2[i];
         button(p1Button, `${def.name} ${def.cost}`,
           state.buildTypeP1 === type ? def.color : "#33485a", state.buildTypeP1 === type, 11);
         button(p2Button, `${def.name} ${def.cost}`,
           state.buildTypeP2 === type ? def.color : "#59403b", state.buildTypeP2 === type, 11);
       });
-      button(touchPvpButtons.compactPause, state.paused ? "继续" : "暂停",
+      button(pvpButtons.compactPause, state.paused ? "继续" : "暂停",
         state.paused ? "#548d63" : "#48515a", false, 14);
     } else {
       TOWER_ORDER.forEach((type, i) => {
@@ -1293,7 +1293,7 @@ function combatActive() {
 
     function drawSelection(tower, infoX, upgradeButton, demolishButton, wallet, label) {
       if (!tower) return;
-      const infoY = touchPvp ? H - HUD + 138 : competitive ? H - 120 : y + 54;
+      const infoY = pvpLayout ? H - HUD + 138 : competitive ? H - 120 : y + 54;
       if (tower.isGold) {
         const fighting = combatActive();
         const incomeMultiplier = fighting ? 0.5 : 1.5;
@@ -1308,17 +1308,15 @@ function combatActive() {
       const cost = towerUpgradeCost(tower);
       const maxed = competitive && tower.level >= MAX_COMPETITIVE_TOWER_LEVEL;
       button(upgradeButton, maxed ? `${label}满级` : `${label}升级 ${cost}`,
-        wallet >= cost && !maxed ? "#50c864" : "#787878", false, touchPvp ? 12 : competitive ? 12 : 18);
+        wallet >= cost && !maxed ? "#50c864" : "#787878", false, pvpLayout ? 12 : competitive ? 12 : 18);
       const refund = Math.floor(tower.invested * DEMOLISH_REFUND_RATIO);
-      button(demolishButton, `拆除 +${refund}`, "#9a503b", false, touchPvp ? 12 : competitive ? 11 : 15);
+      button(demolishButton, `拆除 +${refund}`, "#9a503b", false, pvpLayout ? 12 : competitive ? 11 : 15);
     }
     if (state.mode === "pvp") {
-      drawSelection(state.selectedTower, touchPvp ? 12 : 12,
-        touchPvp ? touchPvpButtons.upgradeP1 : buttons.upgradeP1,
-        touchPvp ? touchPvpButtons.demolishP1 : buttons.demolishP1, state.gold, "P1");
-      drawSelection(state.selectedTower2, touchPvp ? W / 2 + 12 : 390,
-        touchPvp ? touchPvpButtons.upgradeP2 : buttons.upgradeP2,
-        touchPvp ? touchPvpButtons.demolishP2 : buttons.demolishP2, state.aiGold, "P2");
+      drawSelection(state.selectedTower, 12,
+        pvpButtons.upgradeP1, pvpButtons.demolishP1, state.gold, "P1");
+      drawSelection(state.selectedTower2, W / 2 + 12,
+        pvpButtons.upgradeP2, pvpButtons.demolishP2, state.aiGold, "P2");
     } else if (state.selectedTower) {
       drawSelection(state.selectedTower, competitive ? 800 : 580,
         competitive ? buttons.upgradeP1 : buttons.upgrade,
@@ -1412,14 +1410,10 @@ function combatActive() {
 
   function handleGameClick(point, buttonNumber) {
     const competitive = COMPETITIVE_MODES.has(state.mode);
-    const touchPvp = state.mode === "pvp" && TOUCH_LAYOUT;
-    const pauseButton = COMPETITIVE_MODES.has(state.mode) ? buttons.compactPause : buttons.pause;
+    const pvpLayout = state.mode === "pvp";
+    const pauseButton = pvpLayout ? pvpButtons.compactPause
+      : competitive ? buttons.compactPause : buttons.pause;
     if (buttonNumber === 0 && !state.over && !state.won && inside(point, pauseButton)) {
-      state.paused = !state.paused;
-      return;
-    }
-    if (buttonNumber === 0 && touchPvp && !state.over && !state.won
-        && inside(point, touchPvpButtons.compactPause)) {
       state.paused = !state.paused;
       return;
     }
@@ -1445,8 +1439,8 @@ function combatActive() {
     if (point.y >= H - HUD) {
       if (COMPETITIVE_MODES.has(state.mode)) {
         const groups = state.mode === "pvp"
-          ? [[touchPvp ? touchPvpButtons.spawnP1 : buttons.spawnP1, "player"],
-            [touchPvp ? touchPvpButtons.spawnP2 : buttons.spawnP2, "ai"]]
+          ? [[pvpButtons.spawnP1, "player"],
+            [pvpButtons.spawnP2, "ai"]]
           : [[buttons.compactSpawn, "player"]];
         for (const [spawnButtons, faction] of groups) {
           for (let i = 0; i < spawnButtons.length; i++) {
@@ -1457,14 +1451,14 @@ function combatActive() {
           }
         }
       }
-      if (touchPvp) {
+      if (pvpLayout) {
         for (let i = 0; i < TOWER_ORDER.length; i++) {
-          if (inside(point, touchPvpButtons.buildP1[i])) {
+          if (inside(point, pvpButtons.buildP1[i])) {
             state.buildTypeP1 = TOWER_ORDER[i];
             state.selectedTower = null;
             return;
           }
-          if (inside(point, touchPvpButtons.buildP2[i])) {
+          if (inside(point, pvpButtons.buildP2[i])) {
             state.buildTypeP2 = TOWER_ORDER[i];
             state.selectedTower2 = null;
             return;
@@ -1476,23 +1470,15 @@ function combatActive() {
           if (inside(point, buildButtons[i])) {
             state.buildType = TOWER_ORDER[i];
             state.selectedTower = null;
-            if (state.mode === "pvp") {
-              state.buildTypeP1 = state.buildTypeP2 = state.buildType;
-              state.selectedTower2 = null;
-            }
             return;
           }
         }
       }
       if (state.mode === "pvp") {
-        const upgradeP1 = touchPvp ? touchPvpButtons.upgradeP1 : buttons.upgradeP1;
-        const upgradeP2 = touchPvp ? touchPvpButtons.upgradeP2 : buttons.upgradeP2;
-        const demolishP1 = touchPvp ? touchPvpButtons.demolishP1 : buttons.demolishP1;
-        const demolishP2 = touchPvp ? touchPvpButtons.demolishP2 : buttons.demolishP2;
-        if (state.selectedTower && inside(point, upgradeP1)) upgradeSelected(state.selectedTower);
-        else if (state.selectedTower2 && inside(point, upgradeP2)) upgradeSelected(state.selectedTower2);
-        else if (state.selectedTower && inside(point, demolishP1)) demolishTower(state.selectedTower);
-        else if (state.selectedTower2 && inside(point, demolishP2)) demolishTower(state.selectedTower2);
+        if (state.selectedTower && inside(point, pvpButtons.upgradeP1)) upgradeSelected(state.selectedTower);
+        else if (state.selectedTower2 && inside(point, pvpButtons.upgradeP2)) upgradeSelected(state.selectedTower2);
+        else if (state.selectedTower && inside(point, pvpButtons.demolishP1)) demolishTower(state.selectedTower);
+        else if (state.selectedTower2 && inside(point, pvpButtons.demolishP2)) demolishTower(state.selectedTower2);
       } else if (state.selectedTower && inside(point,
         state.mode === "versus" ? buttons.upgradeP1 : buttons.upgrade)) {
         upgradeSelected();
@@ -1599,8 +1585,8 @@ function combatActive() {
       else if (key === "enter") placeOrSelect(state.cursor.c, state.cursor.r, "player");
       else if (key === "u") placeOrSelect(state.cursor2.c, state.cursor2.r, "ai");
       else if (key === "g") {
-        state.buildType = state.buildTypeP1 = state.buildTypeP2 = "gold";
-        state.selectedTower = null; state.selectedTower2 = null;
+        state.buildTypeP1 = "gold";
+        state.selectedTower = null;
       }
       return;
     }

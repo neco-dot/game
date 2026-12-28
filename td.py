@@ -44,7 +44,7 @@ def F(s):
         p = pygame.font.match_font(n)
         if p: return pygame.font.Font(p, s)
     return pygame.font.Font(None, s)
-f, sf, bf = F(20), F(14), F(52)
+f, sf, pvp_sf, bf = F(20), F(14), F(12), F(52)
 
 @lru_cache(maxsize=1024)
 def render_text(font, text, color):
@@ -249,6 +249,7 @@ AI_TOWER_SURFS = {typ: make_circle(22, cfg["color"], (255, 80, 80), 3) for typ, 
 ENEMY_SURFS = {typ: make_circle(data[3], data[4], (0, 0, 0), 2) for typ, data in ENEMY_TYPES.items()}
 BULLET_SURFS = {"splash": make_circle(5, (255, 140, 40)), "slow": make_circle(5, (120, 200, 255)), None: make_circle(5, (255, 255, 120))}
 BUILD_TXT = {typ: render_text(sf, f"{NAME_MAP[typ]} {TOWER_TYPES[typ]['cost']}", (255, 255, 255)) for typ in TOWER_ORDER}
+PVP_BUILD_TXT = {typ: render_text(pvp_sf, f"{NAME_MAP[typ]} {TOWER_TYPES[typ]['cost']}", (255, 255, 255)) for typ in TOWER_ORDER}
 SPAWN_TXT = {typ: render_text(sf, f"{SPAWN_NAME[typ]} {SPAWN_COST[typ]}", (255, 255, 255)) for typ in SPAWN_ORDER}
 
 HUD_LABEL = {}
@@ -263,13 +264,16 @@ DEMOLISH_BTN = pygame.Rect(1150, VH - HUD + 50, 100, 32)
 BUILD_BTNS = [pygame.Rect(12 + i * 148, VH - HUD + 50, 140, 40) for i in range(len(TOWER_ORDER))]
 SPAWN_BTNS = [pygame.Rect(16 + i * 180, VH - HUD + 96, 172, 36) for i in range(len(SPAWN_ORDER))]
 COMPACT_BUILD_BTNS = [pygame.Rect(12 + i * 112, VH - HUD + 50, 106, 32) for i in range(len(TOWER_ORDER))]
+PVP_BUILD_BTNS_P1 = [pygame.Rect(32 + i * 67, VH - HUD + 50, 64, 32) for i in range(len(TOWER_ORDER))]
+PVP_BUILD_BTNS_P2 = [pygame.Rect(672 + i * 67, VH - HUD + 50, 64, 32) for i in range(len(TOWER_ORDER))]
+PVP_UP_BTN_P1 = pygame.Rect(500, VH - HUD + 50, 64, 32)
+PVP_DEMOLISH_BTN_P1 = pygame.Rect(568, VH - HUD + 50, 64, 32)
+PVP_UP_BTN_P2 = pygame.Rect(1140, VH - HUD + 50, 64, 32)
+PVP_DEMOLISH_BTN_P2 = pygame.Rect(1208, VH - HUD + 50, 64, 32)
 COMPACT_SPAWN_BTNS_P1 = [pygame.Rect(12 + i * 150, VH - 40, 138, 30) for i in range(len(SPAWN_ORDER))]
 COMPACT_SPAWN_BTNS_P2 = [pygame.Rect(652 + i * 150, VH - 40, 138, 30) for i in range(len(SPAWN_ORDER))]
 UP_BTN_P1 = pygame.Rect(800, VH - HUD + 50, 108, 32)
-UP_BTN_P2 = pygame.Rect(916, VH - HUD + 50, 108, 32)
 DEMOLISH_BTN_VS = pygame.Rect(916, VH - HUD + 50, 108, 32)
-DEMOLISH_BTN_P1 = pygame.Rect(1030, VH - HUD + 50, 90, 32)
-DEMOLISH_BTN_P2 = pygame.Rect(1126, VH - HUD + 50, 90, 32)
 DIFF_BTNS = [pygame.Rect(VW // 2 - 285 + i * 190, 310, 170, 52) for i in range(len(DIFFICULTIES))]
 MODE_BTNS = {mode: pygame.Rect(VW // 2 - 295 + i * 150, 400, 140, 52)
              for i, mode in enumerate(("normal", "endless", "versus", "pvp"))}
@@ -992,7 +996,7 @@ def draw_menu():
     for i, text in enumerate([
         "游戏中: 方向键/WASD 移动光标  Enter/空格 建造或选中 · F11 全屏",
         "Command+1-7 选炮塔 · Option+1-4 派怪 · U 升级 · Backspace 拆除所选塔(返还一半)",
-        "双人: P1 WASD+Enter/1-7选塔；P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部按钮派怪",
+        "双人: P1 WASD+Enter/1-7选塔；P2 IJKL+U/Z/X/C/V/B/N/M选塔；底部各自选塔/派怪",
     ]):
         t = render_text(sf, text, (170, 180, 195))
         screen.blit(t, (VW // 2 - t.get_width() // 2, 590 + i * 26))
@@ -1094,6 +1098,8 @@ def draw_game():
             draw_build_cursor(cursor2_c, cursor2_r, "ai", sel2)
     pygame.draw.rect(screen, (30, 30, 42), (0, VH - HUD, VW, HUD))
     pygame.draw.line(screen, (80, 80, 100), (0, VH - HUD), (VW, VH - HUD), 2)
+    if game_mode == "pvp":
+        pygame.draw.line(screen, (80, 80, 100), (VW // 2, VH - HUD + 50), (VW // 2, VH), 2)
     y_info = VH - HUD + 18
     if game_mode in COMPETITIVE_MODES:
         screen.blit(tdyn(f, f"P1 金币: {gold}", (255, 220, 80)), (16, y_info))
@@ -1139,23 +1145,31 @@ def draw_game():
             screen.blit(tdyn(sf, f"下一波 {max(0, wd):.1f}s (N)", (200, 200, 200)), (540, y_info + 25))
         screen.blit(tdyn(sf, f"剩余敌人: {len(E) + len(sq)}", (200, 200, 200)), (1080, y_info))
 
-    for i, typ in enumerate(TOWER_ORDER):
-        btn = COMPACT_BUILD_BTNS[i] if game_mode in COMPETITIVE_MODES else BUILD_BTNS[i]
-        p1_selected = game_mode == "pvp" and typ == build_type_p1
-        p2_selected = game_mode == "pvp" and typ == build_type_p2
-        selected = p1_selected or p2_selected or (game_mode != "pvp" and typ == build_type)
-        cl = TOWER_TYPES[typ]["color"] if selected else (60, 60, 80)
-        pygame.draw.rect(screen, cl, btn, border_radius=6)
-        if selected: pygame.draw.rect(screen, (255, 255, 255), btn, 2, border_radius=6)
-        txt = BUILD_TXT[typ]
-        screen.blit(txt, (btn.centerx - txt.get_width() // 2, btn.centery - txt.get_height() // 2))
-        if game_mode == "pvp":
-            if p1_selected:
-                pygame.draw.line(screen, (100, 190, 255), (btn.left + 5, btn.top + 4),
-                                 (btn.centerx - 3, btn.top + 4), 3)
-            if p2_selected:
-                pygame.draw.line(screen, (255, 170, 100), (btn.centerx + 3, btn.top + 4),
-                                 (btn.right - 5, btn.top + 4), 3)
+    if game_mode != "pvp":
+        for i, typ in enumerate(TOWER_ORDER):
+            btn = COMPACT_BUILD_BTNS[i] if game_mode in COMPETITIVE_MODES else BUILD_BTNS[i]
+            selected = typ == build_type
+            cl = TOWER_TYPES[typ]["color"] if selected else (60, 60, 80)
+            pygame.draw.rect(screen, cl, btn, border_radius=6)
+            if selected: pygame.draw.rect(screen, (255, 255, 255), btn, 2, border_radius=6)
+            txt = BUILD_TXT[typ]
+            screen.blit(txt, (btn.centerx - txt.get_width() // 2, btn.centery - txt.get_height() // 2))
+
+    if game_mode == "pvp":
+        for label, buttons, selected_type, accent, idle in (
+            ("P1", PVP_BUILD_BTNS_P1, build_type_p1, (100, 190, 255), (42, 55, 75)),
+            ("P2", PVP_BUILD_BTNS_P2, build_type_p2, (255, 170, 100), (75, 48, 48)),
+        ):
+            header = render_text(pvp_sf, label, accent)
+            screen.blit(header, header.get_rect(midleft=(8 if label == "P1" else 648,
+                                                         buttons[0].centery)))
+            for typ, btn in zip(TOWER_ORDER, buttons):
+                selected = typ == selected_type
+                color = TOWER_TYPES[typ]["color"] if selected else idle
+                pygame.draw.rect(screen, color, btn, border_radius=5)
+                pygame.draw.rect(screen, accent, btn, 2 if selected else 1, border_radius=5)
+                txt = PVP_BUILD_TXT[typ]
+                screen.blit(txt, txt.get_rect(center=btn.center))
 
     def draw_upgrade(t, button, demolish_button, wallet, info_x):
         if t.is_gold:
@@ -1169,16 +1183,17 @@ def draw_game():
         maxed = game_mode in COMPETITIVE_MODES and t.lv >= MAX_COMPETITIVE_TOWER_LEVEL
         cl = (80, 200, 100) if wallet >= cst and not maxed else (120, 120, 120)
         pygame.draw.rect(screen, cl, button, border_radius=6)
-        txt = tdyn(sf, "满级" if maxed else f"升级 {cst}", (255, 255, 255))
+        font = pvp_sf if game_mode == "pvp" else sf
+        txt = tdyn(font, "满级" if maxed else f"升级 {cst}", (255, 255, 255))
         screen.blit(txt, txt.get_rect(center=button.center))
         refund = int(t.invested * DEMOLISH_REFUND_RATIO)
         pygame.draw.rect(screen, (150, 75, 55), demolish_button, border_radius=6)
-        demolish_text = tdyn(sf, f"拆除 +{refund}", (255, 255, 255))
+        demolish_text = tdyn(font, f"拆除 +{refund}", (255, 255, 255))
         screen.blit(demolish_text, demolish_text.get_rect(center=demolish_button.center))
 
     if game_mode == "pvp":
-        if sel: draw_upgrade(sel, UP_BTN_P1, DEMOLISH_BTN_P1, gold, 12)
-        if sel2: draw_upgrade(sel2, UP_BTN_P2, DEMOLISH_BTN_P2, ai_gold, 390)
+        if sel: draw_upgrade(sel, PVP_UP_BTN_P1, PVP_DEMOLISH_BTN_P1, gold, 12)
+        if sel2: draw_upgrade(sel2, PVP_UP_BTN_P2, PVP_DEMOLISH_BTN_P2, ai_gold, 660)
     elif sel:
         button = UP_BTN_P1 if game_mode == "versus" else UP_BTN
         demolish_button = DEMOLISH_BTN_VS if game_mode == "versus" else DEMOLISH_BTN
@@ -1295,8 +1310,8 @@ while run:
                 elif ev.key == pygame.K_u:
                     try_place(cursor2_c, cursor2_r, "ai")
                 elif ev.key == pygame.K_g:
-                    build_type = build_type_p1 = build_type_p2 = "gold"
-                    sel = None; sel2 = None
+                    build_type_p1 = "gold"
+                    sel = None
             else:
                 if ev.key in (pygame.K_UP, pygame.K_w): cursor_r = max(0, cursor_r - 1)
                 elif ev.key in (pygame.K_DOWN, pygame.K_s): cursor_r = min(ROWS - 1, cursor_r + 1)
@@ -1352,23 +1367,37 @@ while run:
                             for i, typ in enumerate(SPAWN_ORDER):
                                 if COMPACT_SPAWN_BTNS_P1[i].collidepoint(mx, my):
                                     player_spawn_enemy(typ); break
+                    elif game_mode == "pvp":
+                        for faction, button_group in (
+                            ("player", PVP_BUILD_BTNS_P1),
+                            ("ai", PVP_BUILD_BTNS_P2),
+                        ):
+                            for typ, btn in zip(TOWER_ORDER, button_group):
+                                if btn.collidepoint(mx, my):
+                                    if faction == "player":
+                                        build_type_p1 = typ
+                                        sel = None
+                                    else:
+                                        build_type_p2 = typ
+                                        sel2 = None
+                                    break
+                            else:
+                                continue
+                            break
                     else:
                         hit = False
                         for i, typ in enumerate(TOWER_ORDER):
                             build_buttons = COMPACT_BUILD_BTNS if game_mode in COMPETITIVE_MODES else BUILD_BTNS
                             if build_buttons[i].collidepoint(mx, my):
                                 build_type = typ
-                                if game_mode == "pvp":
-                                    build_type_p1 = build_type_p2 = typ
-                                    sel2 = None
                                 sel = None; hit = True; break
-                        if game_mode == "pvp" and sel and UP_BTN_P1.collidepoint(mx, my):
+                        if game_mode == "pvp" and sel and PVP_UP_BTN_P1.collidepoint(mx, my):
                             try_upgrade(sel); hit = True
-                        if game_mode == "pvp" and sel2 and UP_BTN_P2.collidepoint(mx, my):
+                        if game_mode == "pvp" and sel2 and PVP_UP_BTN_P2.collidepoint(mx, my):
                             try_upgrade(sel2); hit = True
-                        if game_mode == "pvp" and sel and DEMOLISH_BTN_P1.collidepoint(mx, my):
+                        if game_mode == "pvp" and sel and PVP_DEMOLISH_BTN_P1.collidepoint(mx, my):
                             try_demolish(sel); hit = True
-                        if game_mode == "pvp" and sel2 and DEMOLISH_BTN_P2.collidepoint(mx, my):
+                        if game_mode == "pvp" and sel2 and PVP_DEMOLISH_BTN_P2.collidepoint(mx, my):
                             try_demolish(sel2); hit = True
                         if game_mode != "pvp" and sel:
                             upgrade_button = UP_BTN_P1 if game_mode == "versus" else UP_BTN
